@@ -1,12 +1,17 @@
 package io.confluent.idesidecar.restapi.util;
 
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
+import io.confluent.idesidecar.restapi.exceptions.TransientServerErrorException;
+import io.netty.channel.ConnectTimeoutException;
 import io.quarkus.logging.Log;
 import io.quarkus.runtime.Startup;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.mutiny.Uni;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -18,20 +23,24 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import javax.net.ssl.SSLException;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
- * Retries outbound CCloud calls that fail with {@link TooManyRequestsException} (HTTP 429). Each
- * wait is the longer of the server's {@code Retry-After} and an exponential backoff (doubling
- * from {@code initial-backoff-ms} up to {@code max-backoff-ms}), plus up to
- * {@code jitter-factor} more on top. A request stops retrying after {@code max-retries}, or as
- * soon as the next wait would end more than {@code max-total-ms} after the operation started, and
- * then fails with the last 429, {@code Retry-After} included. The operation as a whole, including
- * rate-limiter waits and the attempt in flight, also fails with a {@link TimeoutException} once
- * {@code max-total-ms} has passed, except through {@link #applyRetryWithoutCutoff}. Used by both
- * the GraphQL fetcher path ({@code ConfluentCloudRestClient.wrapRequest}) and the auth path
- * ({@code CCloudHttpSender.send}).
+ * Retries outbound CCloud calls that fail with {@link TooManyRequestsException} (HTTP 429), and,
+ * for requests that are safe to send twice, 502, 503 and 504 responses and connection failures
+ * (see {@link #applyIdempotentRetry}). Each wait is the longer of the server's
+ * {@code Retry-After} and an exponential backoff (doubling from {@code initial-backoff-ms} up to
+ * {@code max-backoff-ms}), plus up to {@code jitter-factor} more on top. A request stops retrying
+ * after {@code max-retries}, or as soon as the next wait would end more than {@code max-total-ms}
+ * after the operation started, and then fails with the last error, {@code Retry-After} included.
+ * The operation as a whole, including rate-limiter waits and the attempt in flight, also fails
+ * with a {@link TimeoutException} once {@code max-total-ms} has passed, except through
+ * {@link #applyRetryWithoutCutoff}.
+ * Used by both the GraphQL fetcher path ({@code ConfluentCloudRestClient.wrapRequest}) and the
+ * auth path ({@code CCloudHttpSender.send}, 429s only).
  *
  * <p>Rate-limiter permits are taken per attempt by
  * {@link CCloudApiRateLimiter#withPermit}, which callers wrap around each attempt.
@@ -174,6 +183,7 @@ public class CCloudHttpRetryPolicy {
           url,
           deadline,
           Uni.createFrom().deferred(() -> attempt.apply(deadline, attempts.lastFailure::get)),
+          TooManyRequestsException.class::isInstance,
           attempts
       );
     });
@@ -199,6 +209,70 @@ public class CCloudHttpRetryPolicy {
       Instant startedAt,
       Function<Instant, Uni<T>> attempt
   ) {
+    return retry(url, startedAt, attempt, TooManyRequestsException.class::isInstance);
+  }
+
+  /**
+   * Like {@link #applyRetry(String, Instant, Uni)}, for a request that's safe to send twice, such
+   * as a GET: also retries 502, 503 and 504 responses ({@link TransientServerErrorException}),
+   * refused connections, and failed DNS lookups.
+   */
+  public <T> Uni<T> applyIdempotentRetry(String url, Instant startedAt, Uni<T> source) {
+    return applyIdempotentRetry(url, startedAt, deadline -> source);
+  }
+
+  /**
+   * Like {@link #applyIdempotentRetry(String, Instant, Uni)}, handing {@code attempt} the
+   * budget's deadline, as {@link #applyRetry(String, Instant, Function)} does.
+   */
+  public <T> Uni<T> applyIdempotentRetry(
+      String url,
+      Instant startedAt,
+      Function<Instant, Uni<T>> attempt
+  ) {
+    return retry(
+        url, startedAt, attempt, CCloudHttpRetryPolicy::isRetryableForIdempotentRequest
+    );
+  }
+
+  /**
+   * Whether a request that's safe to send twice should be retried after {@code failure}. Timeouts
+   * aren't retried, so retries can't outlast the caller's own timeout, and TLS failures aren't
+   * either, since a retry won't fix them.
+   */
+  static boolean isRetryableForIdempotentRequest(Throwable failure) {
+    var retryable = false;
+    for (var cause = failure; cause != null; cause = cause.getCause()) {
+      if (isTimeoutOrTlsFailure(cause)) {
+        // even when wrapped in, or wrapping, a connect or DNS failure
+        return false;
+      }
+      retryable |= cause instanceof TooManyRequestsException
+          || cause instanceof TransientServerErrorException
+          || cause instanceof ConnectException
+          || cause instanceof UnknownHostException;
+    }
+    return retryable;
+  }
+
+  /**
+   * Netty's connect timeout extends {@link ConnectException}, and its DNS timeout isn't a
+   * {@link TimeoutException}, hence the name check.
+   */
+  private static boolean isTimeoutOrTlsFailure(Throwable failure) {
+    return failure instanceof TimeoutException
+        || failure instanceof SocketTimeoutException
+        || failure instanceof ConnectTimeoutException
+        || failure instanceof SSLException
+        || failure.getClass().getSimpleName().endsWith("TimeoutException");
+  }
+
+  private <T> Uni<T> retry(
+      String url,
+      Instant startedAt,
+      Function<Instant, Uni<T>> attempt,
+      Predicate<Throwable> retryable
+  ) {
     // per subscription, so a resubscribed source starts over
     return Uni.createFrom().deferred(() -> {
       // one reading of the clock, so a budget that starts now is exactly maxTotalMs
@@ -209,7 +283,7 @@ public class CCloudHttpRetryPolicy {
       if (!left.isPositive()) {
         return Uni.createFrom().failure(budgetSpent(url, attempts, null));
       }
-      return retryWithin(url, deadline, attempt.apply(deadline), attempts)
+      return retryWithin(url, deadline, attempt.apply(deadline), retryable, attempts)
           // a request cut off at the deadline is the budget running out
           .onFailure(e -> ExceptionUtil.isTimeout(e)
               && !Instant.now().isBefore(deadline.minus(DEADLINE_SLACK)))
@@ -260,19 +334,25 @@ public class CCloudHttpRetryPolicy {
     }
   }
 
-  private <T> Uni<T> retryWithin(String url, Instant deadline, Uni<T> source, Attempts attempts) {
+  private <T> Uni<T> retryWithin(
+      String url,
+      Instant deadline,
+      Uni<T> source,
+      Predicate<Throwable> retryable,
+      Attempts attempts
+  ) {
     return source
-        .onFailure(TooManyRequestsException.class)
+        .onFailure(retryable)
         .retry()
         .when(failures -> {
           var retries = attempts.retries;
           return failures.onItem().transformToUniAndConcatenate(failure -> {
-            var tooManyRequests = (TooManyRequestsException) failure;
             attempts.lastFailure.set(failure);
             var retry = retries.getAndIncrement();
+            var retryAfterSeconds = retryAfterSeconds(failure);
             var wait = nextDelay(
                 retry,
-                tooManyRequests.getRetryAfterSeconds(),
+                retryAfterSeconds,
                 Instant.now(),
                 deadline,
                 () -> ThreadLocalRandom.current().nextDouble()
@@ -282,7 +362,7 @@ public class CCloudHttpRetryPolicy {
                   "Not retrying %s after %d retries (Retry-After: %ds): %s",
                   UriUtil.withoutQuery(url),
                   retry,
-                  tooManyRequests.getRetryAfterSeconds(),
+                  retryAfterSeconds,
                   retry >= maxRetries
                       ? "retries ran out"
                       : "the next wait would pass the %dms budget".formatted(maxTotalMs)
@@ -290,11 +370,24 @@ public class CCloudHttpRetryPolicy {
               return Uni.createFrom().failure(failure);
             }
             Log.debugf(
-                "Retrying %s in %dms after a 429", UriUtil.withoutQuery(url), wait.get().toMillis()
+                "Retrying %s in %dms after: %s",
+                UriUtil.withoutQuery(url),
+                wait.get().toMillis(),
+                failure.getMessage()
             );
             return Uni.createFrom().item(retry).onItem().delayIt().by(wait.get());
           });
         });
+  }
+
+  private static int retryAfterSeconds(Throwable failure) {
+    if (failure instanceof TooManyRequestsException tooManyRequests) {
+      return tooManyRequests.getRetryAfterSeconds();
+    }
+    if (failure instanceof TransientServerErrorException unavailable) {
+      return unavailable.getRetryAfterSeconds();
+    }
+    return -1;
   }
 
   /**
