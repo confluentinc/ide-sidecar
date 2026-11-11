@@ -15,6 +15,7 @@ import io.confluent.idesidecar.restapi.connections.ConnectionState.StateChangedL
 import io.confluent.idesidecar.restapi.auth.AuthErrors;
 import io.confluent.idesidecar.restapi.auth.SessionCheckSupersededException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
+import io.confluent.idesidecar.restapi.exceptions.TransientServerErrorException;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
 import io.confluent.idesidecar.restapi.models.ConnectionStatus;
@@ -414,6 +415,22 @@ public class CCloudConnectionTest {
 
     assertEquals(ConnectedState.EXPIRED, connectionState.getStatus().ccloud().state());
     assertEquals(1, problems.size(), problems.toString());
+  }
+
+  @Test
+  void refreshStatusShouldKeepLastStatusIfCCloudAnswersTheCheckWithAServerError() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+    when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+        new TransientServerErrorException(
+            "https://confluent.cloud/api/check_jwt", 503, -1, new RuntimeException("503")
+        )
+    ));
+
+    var afterServerError = refreshStatus(connectionState);
+
+    assertEquals(ConnectedState.SUCCESS, afterServerError.ccloud().state());
   }
 
   @Test
