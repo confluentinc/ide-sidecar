@@ -246,27 +246,26 @@ public class CCloudOAuthContext implements AuthContext {
                   ? new SessionCheckSupersededException()
                   : failure
           ))
-          // an answer about a token this context has since replaced says nothing about its session
-          .onSuccess(result -> {
-            if (holdsControlPlaneToken(controlPlaneToken)) {
+          // an answer about a token this context has since replaced says nothing about its
+          // session; compared inside each update, so a token swapped in mid-update is seen too
+          .onSuccess(result ->
               // Reset any existing error related to auth status check
               tokens.updateAndGet(oldTokens ->
-                  oldTokens.withErrors(
-                      oldTokens.errors.withoutAuthStatusCheck()));
-            }
-          })
+                  isSameToken(oldTokens.controlPlaneToken, controlPlaneToken)
+                      ? oldTokens.withErrors(oldTokens.errors.withoutAuthStatusCheck())
+                      : oldTokens)
+          )
           .onFailure(failure -> {
-            if (holdsControlPlaneToken(controlPlaneToken)
-                && !(failure instanceof SessionCheckSupersededException)) {
-              // a 5xx carries its readable reason as its cause
-              var reason = failure instanceof TransientServerErrorException serverError
-                  && serverError.getCause() != null
-                  ? serverError.getCause().getMessage()
-                  : failure.getMessage();
-              tokens.updateAndGet(oldTokens ->
-                  oldTokens.withErrors(
-                      oldTokens.errors.withAuthStatusCheck(reason)));
-            }
+            // a 5xx carries its readable reason as its cause
+            var reason = failure instanceof TransientServerErrorException serverError
+                && serverError.getCause() != null
+                ? serverError.getCause().getMessage()
+                : failure.getMessage();
+            tokens.updateAndGet(oldTokens ->
+                isSameToken(oldTokens.controlPlaneToken, controlPlaneToken)
+                    && !(failure instanceof SessionCheckSupersededException)
+                    ? oldTokens.withErrors(oldTokens.errors.withAuthStatusCheck(reason))
+                    : oldTokens);
           });
     } finally {
       writeLock.unlock();
@@ -274,11 +273,10 @@ public class CCloudOAuthContext implements AuthContext {
   }
 
   /**
-   * Whether {@code token} is still this context's control-plane token.
+   * Whether {@code held} and {@code checked} carry the same token value.
    */
-  private boolean holdsControlPlaneToken(Token token) {
-    var current = tokens.get().controlPlaneToken;
-    return current != null && Objects.equals(current.token(), token.token());
+  private static boolean isSameToken(Token held, Token checked) {
+    return held != null && Objects.equals(held.token(), checked.token());
   }
 
   /**
