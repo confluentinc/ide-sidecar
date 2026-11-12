@@ -246,15 +246,18 @@ public class CCloudOAuthContext implements AuthContext {
                   ? new SessionCheckSupersededException()
                   : failure
           ))
-          .onSuccess(result ->
+          // an answer about a token this context has since replaced says nothing about its session
+          .onSuccess(result -> {
+            if (holdsControlPlaneToken(controlPlaneToken)) {
               // Reset any existing error related to auth status check
               tokens.updateAndGet(oldTokens ->
                   oldTokens.withErrors(
-                      oldTokens.errors.withoutAuthStatusCheck()))
-          )
+                      oldTokens.errors.withoutAuthStatusCheck()));
+            }
+          })
           .onFailure(failure -> {
-            // the new session's own checks set its errors
-            if (!(failure instanceof SessionCheckSupersededException)) {
+            if (holdsControlPlaneToken(controlPlaneToken)
+                && !(failure instanceof SessionCheckSupersededException)) {
               // a 5xx carries its readable reason as its cause
               var reason = failure instanceof TransientServerErrorException serverError
                   && serverError.getCause() != null
@@ -268,6 +271,14 @@ public class CCloudOAuthContext implements AuthContext {
     } finally {
       writeLock.unlock();
     }
+  }
+
+  /**
+   * Whether {@code token} is still this context's control-plane token.
+   */
+  private boolean holdsControlPlaneToken(Token token) {
+    var current = tokens.get().controlPlaneToken;
+    return current != null && Objects.equals(current.token(), token.token());
   }
 
   /**
