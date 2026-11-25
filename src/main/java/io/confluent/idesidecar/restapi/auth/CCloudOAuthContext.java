@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock;
@@ -67,6 +68,11 @@ public class CCloudOAuthContext implements AuthContext {
   private final String codeVerifier;
   private final String oauthState;
   private final AtomicReference<Tokens> tokens = new AtomicReference<>(new Tokens());
+
+  /**
+   * How many session checks in a row CCloud has rejected.
+   */
+  private final AtomicInteger rejectedChecks = new AtomicInteger();
   private final UriUtil uriUtil = new UriUtil();
   private final WebClientFactory webClientFactory;
   private final CCloudHttpSender httpSender;
@@ -152,10 +158,26 @@ public class CCloudOAuthContext implements AuthContext {
                 );
               }
               if (!response.error().isNull()) {
-                Log.errorf("Error in CCloud response while verifying the auth status "
-                    + "of this connection: %s", response.error());
+                // an expired session is checked every few seconds until it's refreshed or signed
+                // out, so only the first rejection in a run is an ERROR
+                var message = "Error in CCloud response while verifying the auth status "
+                    + "of this connection: %s";
+                if (rejectedChecks.getAndIncrement() == 0) {
+                  Log.errorf(message, response.error());
+                } else {
+                  Log.debugf(message, response.error());
+                }
                 // depending on what kinds of errors we get from CCloud, we might want to
                 // throw a different exception here (e.g. 429 Too Many Requests)
+              } else {
+                var rejected = rejectedChecks.getAndSet(0);
+                if (rejected > 0) {
+                  Log.infof(
+                      "Confluent Cloud accepted this connection's session again after %d rejected "
+                          + "checks",
+                      rejected
+                  );
+                }
               }
               // If the response does not return any error, we can assume that we are successfully
               // authenticated with the CCloud API.
