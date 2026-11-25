@@ -69,7 +69,7 @@ public class CCloudOAuthContext implements AuthContext {
   private final String oauthState;
   private final AtomicReference<Tokens> tokens = new AtomicReference<>(new Tokens());
 
-  // session checks in a row that CCloud rejected; new tokens start a new run
+  // session checks in a row that CCloud rejected; signing in starts a new run
   private final AtomicInteger rejectedChecks = new AtomicInteger();
   private final UriUtil uriUtil = new UriUtil();
   private final WebClientFactory webClientFactory;
@@ -316,6 +316,8 @@ public class CCloudOAuthContext implements AuthContext {
           .compose(response -> this.processTokenExchangeResponse(response, ccloudOrganizationId))
           .map(CCloudOAuthContext.class::cast)
           .onSuccess(result -> {
+            // a new session starts a new run of rejected checks
+            rejectedChecks.set(0);
             // Reset any existing errors
             tokens.updateAndGet(oldTokens ->
                 oldTokens.withErrors(
@@ -541,7 +543,6 @@ public class CCloudOAuthContext implements AuthContext {
               idTokenExchangeResponse.error().asText(),
               idTokenExchangeResponse.errorDescription().asText()));
     }
-    rejectedChecks.set(0);
 
     final var now = Instant.now();
     tokens.updateAndGet(oldTokens ->
