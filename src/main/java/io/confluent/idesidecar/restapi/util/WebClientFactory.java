@@ -188,7 +188,18 @@ public class WebClientFactory {
    * Read a whole number of seconds from config.
    */
   private static Duration secondsConfig(String key) {
-    return Duration.ofSeconds(ConfigProvider.getConfig().getValue(key, Long.class));
+    return positiveSeconds(key, ConfigProvider.getConfig().getValue(key, Long.class));
+  }
+
+  /**
+   * {@code seconds} as a {@link Duration}, failing at startup for a value that isn't positive: a
+   * timer can't be set for 0, so a 0 would otherwise break every request.
+   */
+  static Duration positiveSeconds(String key, long seconds) {
+    if (seconds <= 0) {
+      throw new IllegalStateException("%s must be positive, but is %d".formatted(key, seconds));
+    }
+    return Duration.ofSeconds(seconds);
   }
 
   private Vertx getVertx() {
