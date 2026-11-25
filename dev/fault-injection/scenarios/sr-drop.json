@@ -1,0 +1,13 @@
+{
+  "description": "Schema Registry: reset the connection without answering",
+  "mappings": [
+    {
+      "request": {
+        "urlPathPattern": "/(?!schemas/types$|ccloud|api/v2/summary\\.json$|scaffold/|artifact|fcpm/|metadata/security/|__admin).*"
+      },
+      "response": {
+        "fault": "CONNECTION_RESET_BY_PEER"
+      }
+    }
+  ]
+}

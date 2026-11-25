@@ -1,0 +1,26 @@
+{
+  "description": "Schema Registry: 429 with Retry-After: 5 on schema lookups by subject (what decoding a record sends), forever; the plain schema fetch passes",
+  "mappings": [
+    {
+      "request": {
+        "urlPathPattern": "/schemas/ids/.*",
+        "queryParameters": {
+          "subject": {
+            "matches": ".+"
+          }
+        }
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Retry-After": "5",
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "error_code": 42901,
+          "message": "Rate limit exceeded (fault injection)"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "description": "Project scaffolding, apply the Go template: send the ZIP in 10 pieces over 70s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "scaffold-list-go-only.json"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates/go-client/apply"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/zip"
+        },
+        "bodyFileName": "scaffold-apply-stub.zip",
+        "chunkedDribbleDelay": {
+          "numberOfChunks": 10,
+          "totalDuration": 70000
+        }
+      }
+    }
+  ]
+}

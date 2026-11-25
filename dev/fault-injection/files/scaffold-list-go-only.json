@@ -1,0 +1,133 @@
+{
+  "api_version": "scaffold/v1",
+  "kind": "TemplateList",
+  "metadata": {
+    "first": "https://api.confluent.cloud/scaffold/v1/template-collections/vscode/templates",
+    "next": "",
+    "total_size": 12
+  },
+  "data": [
+    {
+      "metadata": {
+        "created_at": "2024-10-15T00:00:00Z",
+        "resource_name": "crn://confluent.cloud/template-collection=vscode/template=go-client",
+        "self": "https://api.confluent.cloud/scaffold/v1/template-collections/vscode/templates/go-client",
+        "updated_at": "2024-10-15T00:00:00Z"
+      },
+      "spec": {
+        "description": "A simple Go project that produces and reads messages from a topic in Confluent Cloud. Ideal for developers new to Kafka who want to learn about stream processing with Kafka.\n",
+        "display_name": "Kafka Client In Go",
+        "language": "Go",
+        "name": "go-client",
+        "options": {
+          "cc_api_key": {
+            "description": "The API key for accessing the Kafka cluster in Confluent Cloud.",
+            "display_name": "Kafka Cluster API Key",
+            "enum": null,
+            "examples": null,
+            "format": "",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 1,
+            "pattern": "^[a-zA-Z0-9=\\/\\+]{16}$",
+            "pattern_description": "A 16-character alphanumeric key that may also include \"/\", \"+\", or \"=\"."
+          },
+          "cc_api_secret": {
+            "description": "The API secret for accessing the Kafka cluster in Confluent Cloud.",
+            "display_name": "Kafka Cluster API Secret",
+            "enum": null,
+            "examples": null,
+            "format": "password",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 2,
+            "pattern": "^[a-zA-Z0-9=\\/\\+]{64,72}$",
+            "pattern_description": "A 64 to 72 character alphanumeric secret that may also include \"/\", \"+\", or \"=\"."
+          },
+          "cc_bootstrap_server": {
+            "description": "One or more comma-separated host and port pairs that are the addresses where Kafka brokers accept client bootstrap requests.",
+            "display_name": "Kafka Bootstrap Server",
+            "enum": null,
+            "examples": null,
+            "format": "",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 0,
+            "pattern": "^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-.]{0,61}[a-zA-Z0-9])[:]([0-9]{2,8}))(,([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-.]{0,61}[a-zA-Z0-9])[:]([0-9]{2,8}))*$",
+            "pattern_description": "A comma-separated list of host:port pairs. The format of the host must be either a valid hostname, IP address, or FQDN."
+          },
+          "cc_schema_registry_url": {
+            "description": "The URL of the Schema Registry service.",
+            "display_name": "Schema Registry URL",
+            "enum": null,
+            "examples": null,
+            "format": "",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 4,
+            "pattern": "^((http|https)://[a-zA-Z0-9.-]+(:[0-9]+)?/?.*)?$",
+            "pattern_description": "Must be a valid HTTP or HTTPS URL"
+          },
+          "cc_sr_api_key": {
+            "description": "The API key for accessing Schema Registry in Confluent Cloud. Required only when using a cloud-hosted Schema Registry.",
+            "display_name": "Schema Registry API Key",
+            "enum": null,
+            "examples": null,
+            "format": "",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 5,
+            "pattern": "^([a-zA-Z0-9=\\/\\+]{16})?$",
+            "pattern_description": "A 16-character alphanumeric key that may also include \"/\", \"+\", or \"=\"."
+          },
+          "cc_sr_api_secret": {
+            "description": "The API secret for accessing Schema Registry in Confluent Cloud. Required only when using a cloud-hosted Schema Registry.",
+            "display_name": "Schema Registry API Secret",
+            "enum": null,
+            "examples": null,
+            "format": "password",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 6,
+            "pattern": "^([a-zA-Z0-9=\\/\\+]{64,72})?$",
+            "pattern_description": "A 64 to 72 character alphanumeric secret that may also include \"/\", \"+\", or \"=\"."
+          },
+          "cc_topic": {
+            "description": "The name of the Kafka topic to consume.",
+            "display_name": "Topic Name",
+            "enum": null,
+            "examples": null,
+            "format": "",
+            "hint": "",
+            "initial_value": "",
+            "min_length": 0,
+            "order": 3,
+            "pattern": "^([a-zA-Z0-9._-]{1,255})$",
+            "pattern_description": "Kafka topics are restricted to alpha-numeric plus \".\", \"_\", or \"-\" characters with a length of 255 characters or less"
+          }
+        },
+        "tags": [
+          "producer",
+          "consumer",
+          "getting started",
+          "go",
+          "vscode",
+          "ccloud",
+          "docker"
+        ],
+        "template_collection": {
+          "id": "vscode",
+          "related": "https://api.confluent.cloud/scaffold/v1/template-collections/vscode",
+          "resource_name": "crn://confluent.cloud/template-collection=vscode"
+        },
+        "version": "0.0.1"
+      }
+    }
+  ]
+}

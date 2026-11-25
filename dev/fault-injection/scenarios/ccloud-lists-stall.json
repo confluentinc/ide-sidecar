@@ -1,0 +1,16 @@
+{
+  "description": "CCloud resource lists (orgs, environments, clusters, compute pools): answer after 25s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/ccloud/api/(org/v2/(organizations|environments)|cmk/v2/clusters|srcm/v3/clusters|fcpm/v2/compute-pools)(/.*)?"
+      },
+      "response": {
+        "proxyBaseUrl": "https://confluent.cloud",
+        "proxyUrlPrefixToRemove": "/ccloud",
+        "fixedDelayMilliseconds": 25000
+      }
+    }
+  ]
+}

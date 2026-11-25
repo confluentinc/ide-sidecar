@@ -1,0 +1,15 @@
+{
+  "description": "CCloud control plane requests the sidecar proxies for the extension (Flink artifacts and compute pools): answer after 25s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPattern": "/(artifact|fcpm/v2)/.*"
+      },
+      "response": {
+        "proxyBaseUrl": "https://api.confluent.cloud",
+        "fixedDelayMilliseconds": 25000
+      }
+    }
+  ]
+}

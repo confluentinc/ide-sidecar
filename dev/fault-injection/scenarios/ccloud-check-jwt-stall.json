@@ -1,0 +1,15 @@
+{
+  "description": "CCloud check_jwt: answer after 25s",
+  "mappings": [
+    {
+      "request": {
+        "urlPath": "/ccloud/api/check_jwt"
+      },
+      "response": {
+        "proxyBaseUrl": "https://confluent.cloud",
+        "proxyUrlPrefixToRemove": "/ccloud",
+        "fixedDelayMilliseconds": 25000
+      }
+    }
+  ]
+}

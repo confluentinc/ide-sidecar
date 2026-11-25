@@ -1,0 +1,25 @@
+{
+  "description": "Schema Registry: 429 with Retry-After: 5 whose error body arrives in 10 pieces over 30s",
+  "mappings": [
+    {
+      "request": {
+        "urlPathPattern": "/(?!schemas/types$|ccloud|api/v2/summary\\.json$|scaffold/|artifact|fcpm/|metadata/security/|__admin).*"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Retry-After": "5",
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "error_code": 42901,
+          "message": "Rate limit exceeded (fault injection)"
+        },
+        "chunkedDribbleDelay": {
+          "numberOfChunks": 10,
+          "totalDuration": 30000
+        }
+      }
+    }
+  ]
+}

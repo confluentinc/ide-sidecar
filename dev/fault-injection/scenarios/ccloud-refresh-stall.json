@@ -1,0 +1,31 @@
+{
+  "description": "CCloud token refresh: answer 503 after 100s (past the 90s refresh deadline), without reaching the real server",
+  "mappings": [
+    {
+      "request": {
+        "method": "POST",
+        "urlPath": "/ccloud-login/oauth/token",
+        "bodyPatterns": [
+          {
+            "contains": "grant_type=refresh_token"
+          }
+        ]
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "503",
+              "detail": "Service unavailable (fault injection)"
+            }
+          ]
+        },
+        "fixedDelayMilliseconds": 100000
+      }
+    }
+  ]
+}

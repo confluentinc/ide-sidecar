@@ -1,0 +1,19 @@
+{
+  "description": "Statuspage summary: answer after 15s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/api/v2/summary.json"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "statuspage-summary.json",
+        "fixedDelayMilliseconds": 15000
+      }
+    }
+  ]
+}

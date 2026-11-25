@@ -1,0 +1,25 @@
+{
+  "description": "CCloud resource lists: 502, forever",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/ccloud/api/(org/v2/(organizations|environments)|cmk/v2/clusters|srcm/v3/clusters|fcpm/v2/compute-pools)(/.*)?"
+      },
+      "response": {
+        "status": 502,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "502",
+              "detail": "Server error (fault injection)"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

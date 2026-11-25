@@ -1,0 +1,19 @@
+{
+  "description": "Project scaffolding, list templates: answer after 20s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "scaffold-list-go-only.json",
+        "fixedDelayMilliseconds": 20000
+      }
+    }
+  ]
+}
