@@ -157,6 +157,8 @@ class WebClientDeadlineTest {
     var failure = awaitFailure(webClientFactory.getWebClient().getAbs(url).send());
 
     assertInstanceOf(TimeoutException.class, failure);
+    // shown to users as is (in GraphQL errors and proxy details), so no method or URL
+    assertEquals("localhost didn't respond within 1s", failure.getMessage());
     assertGaveUpAtTheTimeout(started);
     await(serverConnectionClosed.future());
   }
