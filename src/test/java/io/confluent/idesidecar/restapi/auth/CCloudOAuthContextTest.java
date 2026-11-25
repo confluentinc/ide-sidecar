@@ -21,6 +21,7 @@ import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.confluent.idesidecar.restapi.util.CCloudTestUtil;
 import io.quarkiverse.wiremock.devservice.ConnectWireMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.vertx.core.Future;
 import io.vertx.junit5.VertxTestContext;
 import jakarta.inject.Inject;
 import java.net.MalformedURLException;
@@ -57,6 +58,7 @@ class CCloudOAuthContextTest {
   CCloudTestUtil ccloudTestUtil;
 
   private static final int AWAIT_COMPLETION_TIMEOUT_SEC = 5;
+  private static final Logger CONTEXT_LOGGER = Logger.getLogger(CCloudOAuthContext.class.getName());
   // Rate-limit tests pay ~1s of bucket-wait per 429 (resetSeconds clamps to 1.0 minimum), so a
   // single retry + a sustained-429 exhaustion sequence both need a more generous deadline.
   private static final int RATE_LIMIT_TIMEOUT_SEC = 15;
@@ -566,22 +568,7 @@ class CCloudOAuthContextTest {
             .atPriority(50)
     );
     var records = new CopyOnWriteArrayList<LogRecord>();
-    var capture = new Handler() {
-      @Override
-      public void publish(LogRecord record) {
-        records.add(record);
-      }
-
-      @Override
-      public void flush() {
-      }
-
-      @Override
-      public void close() {
-      }
-    };
-    var logger = Logger.getLogger(CCloudOAuthContext.class.getName());
-    logger.addHandler(capture);
+    var capture = captureLogs(records);
     var authContext = new CCloudOAuthContext();
     await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
 
@@ -592,24 +579,38 @@ class CCloudOAuthContextTest {
       wireMock.removeStubMapping(rejected);
       assertTrue(await(authContext.checkAuthenticationStatus()));
     } finally {
-      logger.removeHandler(capture);
+      CONTEXT_LOGGER.removeHandler(capture);
     }
 
     assertEquals(1, logged(records, Level.SEVERE, "token is expired"));
     assertEquals(1, logged(records, Level.INFO, "accepted"));
   }
 
-  private static <T> T await(io.vertx.core.Future<T> future) throws Exception {
-    return future.toCompletionStage().toCompletableFuture()
-        .get(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS);
-  }
+  @Test
+  void checkAuthenticationStatusShouldLogTheFirstRejectionAfterSigningInAgain() throws Exception {
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var records = new CopyOnWriteArrayList<LogRecord>();
+    var capture = captureLogs(records);
+    var authContext = new CCloudOAuthContext();
 
-  private static long logged(List<LogRecord> records, Level level, String text) {
-    return records.stream()
-        .filter(r -> r.getLevel().equals(level))
-        .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
-        .filter(message -> message != null && message.contains(text))
-        .count();
+    try {
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(authContext.checkAuthenticationStatus());
+      await(authContext.checkAuthenticationStatus());
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(authContext.checkAuthenticationStatus());
+    } finally {
+      CONTEXT_LOGGER.removeHandler(capture);
+    }
+
+    // one for each session
+    assertEquals(2, logged(records, Level.SEVERE, "token is expired"));
   }
 
   @Test
@@ -968,5 +969,41 @@ class CCloudOAuthContextTest {
     } catch (MalformedURLException | URISyntaxException e) {
       return false;
     }
+  }
+
+  /**
+   * Collect what {@link CCloudOAuthContext} logs into {@code records} until the returned handler is
+   * removed from {@link #CONTEXT_LOGGER}.
+   */
+  private static Handler captureLogs(List<LogRecord> records) {
+    var handler = new Handler() {
+      @Override
+      public void publish(LogRecord record) {
+        records.add(record);
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    CONTEXT_LOGGER.addHandler(handler);
+    return handler;
+  }
+
+  private static long logged(List<LogRecord> records, Level level, String text) {
+    return records.stream()
+        .filter(r -> r.getLevel().equals(level))
+        .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
+        .filter(message -> message != null && message.contains(text))
+        .count();
+  }
+
+  private static <T> T await(Future<T> future) throws Exception {
+    return future.toCompletionStage().toCompletableFuture()
+        .get(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS);
   }
 }
