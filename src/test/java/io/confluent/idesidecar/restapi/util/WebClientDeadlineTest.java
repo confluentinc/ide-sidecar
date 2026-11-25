@@ -30,10 +30,16 @@ import io.vertx.ext.web.client.WebClientOptions;
 import jakarta.inject.Inject;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -151,14 +157,43 @@ class WebClientDeadlineTest {
 
   @Test
   void requestWithoutItsOwnTimeoutShouldGiveUpAtTheDefaultTimeout() throws Exception {
-    var url = "http://localhost:%d/trickle".formatted(startTrickleServer());
+    var url = "http://localhost:%d/trickle?email=someone".formatted(startTrickleServer());
+    var warnings = new CopyOnWriteArrayList<String>();
+    var capture = new java.util.logging.Handler() {
+      @Override
+      public void publish(LogRecord record) {
+        if (record.getLevel().equals(Level.WARNING)) {
+          warnings.add(
+              record instanceof ExtLogRecord ext ? ext.getFormattedMessage() : record.getMessage()
+          );
+        }
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    // the package's logger, since the deadline is an inner class with its own logger name
+    var logger = Logger.getLogger(RequestDeadlineInterceptor.class.getPackageName());
+    logger.addHandler(capture);
     var started = System.nanoTime();
 
-    var failure = awaitFailure(webClientFactory.getWebClient().getAbs(url).send());
+    Throwable failure;
+    try {
+      failure = awaitFailure(webClientFactory.getWebClient().getAbs(url).send());
+    } finally {
+      logger.removeHandler(capture);
+    }
 
     assertInstanceOf(TimeoutException.class, failure);
     // shown to users as is (in GraphQL errors and proxy details), so no method or URL
     assertEquals("localhost didn't respond within 1s", failure.getMessage());
+    // the log names the request, but not its query string
+    assertEquals(List.of("Gave up on GET localhost/trickle after 1s"), warnings);
     assertGaveUpAtTheTimeout(started);
     await(serverConnectionClosed.future());
   }

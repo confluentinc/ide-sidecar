@@ -87,8 +87,7 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
 
     private final HttpContext<?> context;
     private final TimeoutException timeout;
-    private final String described;
-    private final long timeoutMs;
+    private final String gaveUp;
     private final long timerId;
     private HttpClientRequest request;
     private boolean passed;
@@ -97,12 +96,16 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
     Deadline(HttpContext<?> context, long timeoutMs) {
       this.context = context;
       var options = context.requestOptions();
-      // users see this message (in GraphQL errors and proxy details), so the URL is only logged
-      this.timeout = new TimeoutException("%s didn't respond within %s".formatted(
-          options.getHost(), TimeUtil.humanReadableDuration(Duration.ofMillis(timeoutMs))
-      ));
-      this.described = "%s %s%s".formatted(options.getMethod(), options.getHost(), options.getURI());
-      this.timeoutMs = timeoutMs;
+      var limit = TimeUtil.humanReadableDuration(Duration.ofMillis(timeoutMs));
+      // users see this message (in GraphQL errors and proxy details), so the request is only logged
+      this.timeout = new TimeoutException(
+          "%s didn't respond within %s".formatted(options.getHost(), limit)
+      );
+      // the path without its query string, which can carry an email address
+      var path = options.getURI().split("\\?", 2)[0];
+      this.gaveUp = "Gave up on %s %s%s after %s".formatted(
+          options.getMethod(), options.getHost(), path, limit
+      );
       // runs on this request's context, so it never overlaps the phases above
       this.timerId = vertx.setTimer(timeoutMs, id -> pass());
     }
@@ -142,7 +145,8 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
         return;
       }
       passed = true;
-      Log.warnf("Cut off %s after its %dms timeout", described, timeoutMs);
+      // WARN, since the caller logs the failure at ERROR; this adds which request it was
+      Log.warn(gaveUp);
       // the failure runs the FAILURE phase right away, which finishes this deadline
       var inFlight = request;
       // fail first, so the caller sees the timeout and not the reset it causes
