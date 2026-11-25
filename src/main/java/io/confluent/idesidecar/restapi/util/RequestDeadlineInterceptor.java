@@ -1,11 +1,13 @@
 package io.confluent.idesidecar.restapi.util;
 
+import io.quarkus.logging.Log;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClientRequest;
 import io.vertx.ext.web.client.WebClient;
 import io.vertx.ext.web.client.impl.HttpContext;
 import io.vertx.ext.web.client.impl.WebClientInternal;
+import java.time.Duration;
 import java.util.concurrent.TimeoutException;
 
 /**
@@ -85,6 +87,8 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
 
     private final HttpContext<?> context;
     private final TimeoutException timeout;
+    private final String described;
+    private final long timeoutMs;
     private final long timerId;
     private HttpClientRequest request;
     private boolean passed;
@@ -93,8 +97,12 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
     Deadline(HttpContext<?> context, long timeoutMs) {
       this.context = context;
       var options = context.requestOptions();
-      this.timeout = new TimeoutException("The timeout of %dms ran out before %s %s finished"
-          .formatted(timeoutMs, options.getMethod(), options.getURI()));
+      // users see this message (in GraphQL errors and proxy details), so the URL is only logged
+      this.timeout = new TimeoutException("%s didn't respond within %s".formatted(
+          options.getHost(), TimeUtil.humanReadableDuration(Duration.ofMillis(timeoutMs))
+      ));
+      this.described = "%s %s%s".formatted(options.getMethod(), options.getHost(), options.getURI());
+      this.timeoutMs = timeoutMs;
       // runs on this request's context, so it never overlaps the phases above
       this.timerId = vertx.setTimer(timeoutMs, id -> pass());
     }
@@ -134,6 +142,7 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
         return;
       }
       passed = true;
+      Log.warnf("Cut off %s after its %dms timeout", described, timeoutMs);
       // the failure runs the FAILURE phase right away, which finishes this deadline
       var inFlight = request;
       // fail first, so the caller sees the timeout and not the reset it causes

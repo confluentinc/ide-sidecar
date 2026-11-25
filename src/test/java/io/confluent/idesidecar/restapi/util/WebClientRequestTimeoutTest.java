@@ -221,7 +221,7 @@ class WebClientRequestTimeoutTest {
     assertGaveUpInTime(started);
     assertInstanceOf(TimeoutException.class, failure);
     assertTrue(
-        authContext.getErrors().authStatusCheck().message().contains("timeout"),
+        authContext.getErrors().authStatusCheck().message().contains("didn't respond within"),
         authContext.getErrors().authStatusCheck().message()
     );
   }
