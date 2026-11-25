@@ -69,9 +69,7 @@ public class CCloudOAuthContext implements AuthContext {
   private final String oauthState;
   private final AtomicReference<Tokens> tokens = new AtomicReference<>(new Tokens());
 
-  /**
-   * How many session checks in a row CCloud has rejected.
-   */
+  // session checks in a row that CCloud rejected; new tokens start a new run
   private final AtomicInteger rejectedChecks = new AtomicInteger();
   private final UriUtil uriUtil = new UriUtil();
   private final WebClientFactory webClientFactory;
@@ -265,6 +263,7 @@ public class CCloudOAuthContext implements AuthContext {
     writeLock.lock();
     try {
       tokens.updateAndGet(oldTokens -> new Tokens());
+      rejectedChecks.set(0);
     } finally {
       writeLock.unlock();
     }
@@ -542,6 +541,7 @@ public class CCloudOAuthContext implements AuthContext {
               idTokenExchangeResponse.error().asText(),
               idTokenExchangeResponse.errorDescription().asText()));
     }
+    rejectedChecks.set(0);
 
     final var now = Instant.now();
     tokens.updateAndGet(oldTokens ->
