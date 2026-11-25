@@ -623,6 +623,33 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void checkAuthenticationStatusShouldIgnoreARejectionOfATokenReplacedMidCheck() throws Exception {
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withFixedDelay(500)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var records = new CopyOnWriteArrayList<LogRecord>();
+    var capture = captureLogs(records);
+    var authContext = new CCloudOAuthContext();
+
+    try {
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      var check = authContext.checkAuthenticationStatus();
+      // signing in again replaces the token the check sent before its answer arrives
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(check);
+    } finally {
+      CONTEXT_LOGGER.removeHandler(capture);
+    }
+
+    assertEquals(0, logged(records, Level.SEVERE, "token is expired"));
+  }
+
+  @Test
   void checkAuthenticationStatusShouldLogTheFirstRejectionAfterSigningInAgain() throws Exception {
     wireMock.register(
         WireMock.get("/api/check_jwt")
