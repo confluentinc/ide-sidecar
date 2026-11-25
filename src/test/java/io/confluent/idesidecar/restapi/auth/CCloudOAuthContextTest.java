@@ -587,6 +587,42 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void checkAuthenticationStatusShouldLogTheRecoveryAfterARefresh() throws Exception {
+    var rejected = wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var records = new CopyOnWriteArrayList<LogRecord>();
+    var capture = captureLogs(records);
+    var authContext = new CCloudOAuthContext();
+
+    try {
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(authContext.checkAuthenticationStatus());
+      await(authContext.checkAuthenticationStatus());
+      var refreshed = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+          authContext.getRefreshToken().token()
+      );
+      var controlPlane = ccloudTestUtil.expectControlPlaneAndDataPlaneTokenExchangeRequest(
+          refreshed.id_token(), null, null
+      );
+      ccloudTestUtil.expectCheckJwtRequest(controlPlane.token());
+      await(authContext.refresh(null));
+      wireMock.removeStubMapping(rejected);
+      await(authContext.checkAuthenticationStatus());
+    } finally {
+      CONTEXT_LOGGER.removeHandler(capture);
+    }
+
+    // a refresh doesn't end the run; the next accepted check does
+    assertEquals(1, logged(records, Level.SEVERE, "token is expired"));
+    assertEquals(1, logged(records, Level.INFO, "accepted this connection's session again"));
+  }
+
+  @Test
   void checkAuthenticationStatusShouldLogTheFirstRejectionAfterSigningInAgain() throws Exception {
     wireMock.register(
         WireMock.get("/api/check_jwt")
