@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.Assert.assertSame;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
@@ -17,6 +18,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.vertx.ext.web.client.WebClient;
 import jakarta.inject.Inject;
+import java.time.Duration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,6 +61,19 @@ public class WebClientFactoryTest {
     assertTrue(
         options.getIdleTimeout()
             > WebClientFactory.WEBCLIENT_CCLOUD_FLINK_TIMEOUT_SECONDS.toSeconds()
+    );
+  }
+
+  @Test
+  void timeoutSettingsMustBePositive() {
+    // a timer can't be set for 0, and a 0 would otherwise break every request
+    assertThrows(
+        IllegalStateException.class,
+        () -> WebClientFactory.positiveSeconds("ide-sidecar.webclient.request-timeout-seconds", 0)
+    );
+    assertEquals(
+        Duration.ofSeconds(1),
+        WebClientFactory.positiveSeconds("ide-sidecar.webclient.request-timeout-seconds", 1)
     );
   }
 
