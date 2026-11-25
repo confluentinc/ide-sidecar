@@ -155,19 +155,22 @@ public class CCloudOAuthContext implements AuthContext {
                         + "connection had no error field."
                 );
               }
+              // an answer about a token a sign-in or refresh has since replaced says nothing about
+              // the run
+              var tokenReplaced = tokens.get().controlPlaneToken != controlPlaneToken;
               if (!response.error().isNull()) {
                 // an expired session is checked every few seconds until it's refreshed or signed
                 // out, so only the first rejection in a run is an ERROR
                 var message = "Error in CCloud response while verifying the auth status "
                     + "of this connection: %s";
-                if (rejectedChecks.getAndIncrement() == 0) {
+                if (!tokenReplaced && rejectedChecks.getAndIncrement() == 0) {
                   Log.errorf(message, response.error());
                 } else {
                   Log.debugf(message, response.error());
                 }
                 // depending on what kinds of errors we get from CCloud, we might want to
                 // throw a different exception here (e.g. 429 Too Many Requests)
-              } else {
+              } else if (!tokenReplaced) {
                 var rejected = rejectedChecks.getAndSet(0);
                 if (rejected > 0) {
                   Log.infof(

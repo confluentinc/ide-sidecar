@@ -48,8 +48,9 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
       case CREATE_REQUEST -> {
         var options = context.requestOptions();
         if (options.getTimeout() <= 0) {
-          // before next(), so Vert.x also applies it to getting a connection and each silence
-          options.setTimeout(defaultTimeoutMs);
+          // before next(), so Vert.x also applies it to getting a connection and each silence; a
+          // redirect's options are built from scratch, so it gets the first request's timeout
+          options.setTimeout(deadline != null ? deadline.timeoutMs : defaultTimeoutMs);
         }
         if (deadline == null) {
           context.set(DEADLINE, new Deadline(context, options.getTimeout()));
@@ -87,6 +88,7 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
 
     private final HttpContext<?> context;
     private final TimeoutException timeout;
+    private final long timeoutMs;
     private final String gaveUp;
     private final long timerId;
     private HttpClientRequest request;
@@ -95,6 +97,7 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
 
     Deadline(HttpContext<?> context, long timeoutMs) {
       this.context = context;
+      this.timeoutMs = timeoutMs;
       var options = context.requestOptions();
       var limit = TimeUtil.humanReadableDuration(Duration.ofMillis(timeoutMs));
       // users see this message (in GraphQL errors and proxy details), so the request is only logged
