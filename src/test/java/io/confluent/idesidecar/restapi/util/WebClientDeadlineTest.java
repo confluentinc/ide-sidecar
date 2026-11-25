@@ -229,6 +229,30 @@ class WebClientDeadlineTest {
   }
 
   @Test
+  void redirectShouldKeepTheFirstRequestsOwnTimeout() throws Exception {
+    // the second hop is silent for longer than the default, but within the request's own timeout
+    var port = startServer(new HttpServerOptions(), request -> {
+      if (request.path().equals("/first-hop")) {
+        request.response().setStatusCode(302).putHeader("Location", "/second-hop").end();
+      } else {
+        vertx.setTimer(
+            ShortWebClientTimeoutProfile.REQUEST_TIMEOUT_MS + 500,
+            id -> request.response().end("ok")
+        );
+      }
+    });
+
+    var response = await(
+        webClientFactory.getWebClient()
+            .getAbs("http://localhost:%d/first-hop".formatted(port))
+            .timeout(3 * ShortWebClientTimeoutProfile.REQUEST_TIMEOUT_MS)
+            .send()
+    );
+
+    assertEquals("ok", response.bodyAsString());
+  }
+
+  @Test
   void proxyShouldLeaveTheConnectionOpenAfterAQuickResponse() throws Exception {
     var connectionsOpened = new AtomicInteger();
     server = vertx.createHttpServer()
