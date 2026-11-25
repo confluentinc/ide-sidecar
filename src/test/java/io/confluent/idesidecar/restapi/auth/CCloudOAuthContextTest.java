@@ -27,8 +27,15 @@ import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -547,6 +554,62 @@ class CCloudOAuthContextTest {
     if (testContext.failed()) {
       throw testContext.causeOfFailure();
     }
+  }
+
+  @Test
+  void checkAuthenticationStatusShouldLogARunOfRejectionsOnceAndTheRecovery() throws Exception {
+    var rejected = wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var records = new CopyOnWriteArrayList<LogRecord>();
+    var capture = new Handler() {
+      @Override
+      public void publish(LogRecord record) {
+        records.add(record);
+      }
+
+      @Override
+      public void flush() {
+      }
+
+      @Override
+      public void close() {
+      }
+    };
+    var logger = Logger.getLogger(CCloudOAuthContext.class.getName());
+    logger.addHandler(capture);
+    var authContext = new CCloudOAuthContext();
+    await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+
+    try {
+      for (int i = 0; i < 3; i++) {
+        assertFalse(await(authContext.checkAuthenticationStatus()));
+      }
+      wireMock.removeStubMapping(rejected);
+      assertTrue(await(authContext.checkAuthenticationStatus()));
+    } finally {
+      logger.removeHandler(capture);
+    }
+
+    assertEquals(1, logged(records, Level.SEVERE, "token is expired"));
+    assertEquals(1, logged(records, Level.INFO, "accepted"));
+  }
+
+  private static <T> T await(io.vertx.core.Future<T> future) throws Exception {
+    return future.toCompletionStage().toCompletableFuture()
+        .get(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS);
+  }
+
+  private static long logged(List<LogRecord> records, Level level, String text) {
+    return records.stream()
+        .filter(r -> r.getLevel().equals(level))
+        .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
+        .filter(message -> message != null && message.contains(text))
+        .count();
   }
 
   @Test
