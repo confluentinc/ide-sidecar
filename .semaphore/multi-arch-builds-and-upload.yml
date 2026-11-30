@@ -8,35 +8,6 @@ execution_time_limit:
   hours: 1
 
 blocks:
-  - name: "Build Native Executable (MacOS AMD64)"
-    dependencies: []
-    task:
-      agent:
-        machine:
-          type: s1-macos-15-amd64-6
-      prologue:
-        commands_file: build_native_executable_prologue_macos.sh
-      env_vars:
-        - name: OS
-          value: macos
-        - name: ARCH
-          value: amd64
-        - name: SNAPPY_ARCH
-          value: x86_64
-        - name: ZSTD_ARCH
-          value: x86_64
-      jobs:
-        - name: "Build Native Executable (MacOS AMD64)"
-          commands:
-            - make ci-macos-code-signing-setup
-            - make ci-sign-notarize-macos-native-libraries
-            - QUARKUS_NATIVE_RESOURCES_EXCLUDES="libs/**/*.dll,libs/**/*.so" make mvn-package-native
-            - make ci-sign-notarize-macos-executable
-            - make ci-macos-code-signing-teardown
-      epilogue:
-        on_pass:
-          commands_file: build_native_executable_epilogue_macos_linux.sh
-
   - name: "Build Native Executable (MacOS ARM64)"
     dependencies: []
     task:
@@ -205,7 +176,6 @@ blocks:
     run:
       when: "branch =~ '.*'"
     dependencies:
-      - "Build Native Executable (MacOS AMD64)"
       - "Build Native Executable (MacOS ARM64)"
       - "Build Native Executable (Linux AMD64)"
       - "Build Native Executable (Linux ARM64)"
