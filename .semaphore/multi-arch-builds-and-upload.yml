@@ -8,35 +8,6 @@ execution_time_limit:
   hours: 1
 
 blocks:
-  - name: "Build Native Executable (MacOS AMD64)"
-    dependencies: []
-    task:
-      agent:
-        machine:
-          type: s1-macos-15-amd64-6
-      prologue:
-        commands_file: build_native_executable_prologue_macos.sh
-      env_vars:
-        - name: OS
-          value: macos
-        - name: ARCH
-          value: amd64
-        - name: SNAPPY_ARCH
-          value: x86_64
-        - name: ZSTD_ARCH
-          value: x86_64
-      jobs:
-        - name: "Build Native Executable (MacOS AMD64)"
-          commands:
-            - make ci-macos-code-signing-setup
-            - make ci-sign-notarize-macos-native-libraries
-            - QUARKUS_NATIVE_RESOURCES_EXCLUDES="libs/**/*.dll,libs/**/*.so" make mvn-package-native
-            - make ci-sign-notarize-macos-executable
-            - make ci-macos-code-signing-teardown
-      epilogue:
-        on_pass:
-          commands_file: build_native_executable_epilogue_macos_linux.sh
-
   - name: "Build Native Executable (MacOS ARM64)"
     dependencies: []
     task:
@@ -131,12 +102,17 @@ blocks:
           - vault login -no-print token=$(vault write -field=token "auth/stag/semaphore/login" role="ide-sidecar" jwt="$Env:SEMAPHORE_OIDC_TOKEN")
           # Install GraalVM
           - |
-            if (-not (Test-Path graalvm-community-jdk-21.0.2_windows-x64_bin.zip)) {
-              Invoke-WebRequest -OutFile graalvm-community-jdk-21.0.2_windows-x64_bin.zip -Uri https://github.com/graalvm/graalvm-ce-builds/releases/download/jdk-21.0.2/graalvm-community-jdk-21.0.2_windows-x64_bin.zip
+            if (-not (Test-Path graalvm-community-jdk-25.0.2_windows-x64_bin.zip)) {
+              Invoke-WebRequest -OutFile graalvm-community-jdk-25.0.2_windows-x64_bin.zip -Uri https://github.com/graalvm/graalvm-ce-builds/releases/download/jdk-25.0.2/graalvm-community-jdk-25.0.2_windows-x64_bin.zip
             }
-          - expand-archive -path .\graalvm-community-jdk-21.0.2_windows-x64_bin.zip -destinationpath C:\semaphore-agent\graalvm
-          - $Env:JAVA_HOME = "C:\semaphore-agent\graalvm\graalvm-community-openjdk-21.0.2+13.1"
-          - $Env:PATH += ";C:\semaphore-agent\graalvm\graalvm-community-openjdk-21.0.2+13.1\bin"
+          - expand-archive -path .\graalvm-community-jdk-25.0.2_windows-x64_bin.zip -destinationpath C:\semaphore-agent\graalvm
+          # The archive's top-level folder name includes the JDK build number, so look it up.
+          - |
+            $graalvmHome = (Get-ChildItem C:\semaphore-agent\graalvm -Directory | Select-Object -First 1).FullName
+            Write-Host "Using GraalVM at $graalvmHome"
+            $Env:JAVA_HOME = $graalvmHome
+            $Env:PATH += ";$graalvmHome\bin"
+            java -version
           # Install VS 2022 build tools and VC++ tools, required by GraalVM native-image build
           - choco install visualstudio2022buildtools -y --package-parameters "--locale en-US --path install=C:\VS 2022 BT --path shared=C:\VS 2022 Shared --path cache=C:\VS 2022 Cache"
           - choco install visualstudio2022-workload-vctools -y
@@ -192,7 +168,7 @@ blocks:
               try {artifact push workflow $executable_with_os_arch --destination "native-executables/$(Split-Path -Leaf $executable_with_os_arch)" --force} catch {Write-Host "Artifact push failed"}
       epilogue:
         commands:
-          - cache store graal_download_zip graalvm-community-jdk-21.0.2_windows-x64_bin.zip
+          - cache store graal_download_zip graalvm-community-jdk-25.0.2_windows-x64_bin.zip
           - cache store choco_temp_dir "$Env:USERPROFILE\AppData\Local\Temp\chocolatey"
           - cache store windows_maven_cache "$Env:USERPROFILE\.m2\repository"
 
@@ -200,7 +176,6 @@ blocks:
     run:
       when: "branch =~ '.*'"
     dependencies:
-      - "Build Native Executable (MacOS AMD64)"
       - "Build Native Executable (MacOS ARM64)"
       - "Build Native Executable (Linux AMD64)"
       - "Build Native Executable (Linux ARM64)"

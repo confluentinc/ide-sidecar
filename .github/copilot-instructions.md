@@ -278,7 +278,7 @@ When adding new features:
 ## Release Process
 
 Every merge to `main` triggers Semaphore CI/CD:
-- Builds native executables for Linux (AMD64, ARM64), macOS (AMD64, ARM64), Windows (x64)
+- Builds native executables for Linux (AMD64, ARM64), macOS (ARM64), Windows (x64)
 - Creates GitHub release with executables as assets
 - Used by confluentinc/vscode extension
 
