@@ -48,12 +48,7 @@ public class ZstdNativeLoader {
    * @return the architecture of the user's machine
    */
   private static String currentArch() {
-    var arch = System.getProperty("os.arch");
-    if (currentOs().equals("darwin") && arch.equals("amd64")) {
-      return "x86_64";
-    }
-
-    return arch;
+    return System.getProperty("os.arch");
   }
 
   /**
