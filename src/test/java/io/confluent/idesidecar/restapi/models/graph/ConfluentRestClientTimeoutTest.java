@@ -95,6 +95,16 @@ class ConfluentRestClientTimeoutTest {
   }
 
   @Test
+  void timeoutMsShouldBeTheDefaultForADeadlineTooFarToCountInNanoseconds() {
+    var now = Instant.now();
+
+    // more than a long's worth of nanoseconds away
+    var timeoutMs = ConfluentRestClient.timeoutMs(now.plusMillis(10_000_000_000_000L), now);
+
+    assertEquals(ShortWebClientTimeoutProfile.REQUEST_TIMEOUT_MS, timeoutMs);
+  }
+
+  @Test
   void timeoutMsShouldEndTheRequestNoSoonerThanTheDeadline() {
     var now = Instant.now();
 
