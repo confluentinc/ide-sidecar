@@ -91,10 +91,13 @@ public abstract class ConfluentRestClient {
     if (endBy == null) {
       return 0;
     }
-    // rounded up, so the request ends no sooner than endBy
-    var leftMs = Math.ceilDiv(Duration.between(now, endBy).toNanos(), 1_000_000L);
-    // at least 1ms, since a timeout of 0 means the default
-    return Math.max(1, Math.min(leftMs, WebClientFactory.WEBCLIENT_REQUEST_TIMEOUT_MS));
+    var left = Duration.between(now, endBy);
+    var defaultTimeout = WebClientFactory.WEBCLIENT_REQUEST_TIMEOUT_SECONDS;
+    if (left.compareTo(defaultTimeout) >= 0) {
+      return defaultTimeout.toMillis();
+    }
+    // rounded up, so the request ends no sooner than endBy; at least 1ms, since 0 is the default
+    return Math.max(1, Math.ceilDiv(left.toNanos(), 1_000_000L));
   }
 
   /**
