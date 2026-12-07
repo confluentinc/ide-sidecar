@@ -22,11 +22,12 @@ import io.vertx.core.MultiMap;
 import io.vertx.ext.web.client.HttpResponse;
 import jakarta.inject.Inject;
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 /**
  * A class that provides a common interface for interacting with APIs that follow the Confluent API
@@ -57,21 +58,39 @@ public abstract class ConfluentRestClient {
 
   /**
    * Template method for subclasses to wrap each outbound request with cross-cutting behavior
-   * (rate limiting, retries, circuit breaking, etc.). The {@code uniSupplier} is invoked fresh
-   * each time the wrapper subscribes, so retries get a new send rather than replaying a
-   * completed {@code CompletionStage}. Default invokes the supplier once and returns its Uni.
+   * (rate limiting, retries, circuit breaking, etc.). {@code attempt} is invoked fresh each time
+   * the wrapper subscribes, so retries get a new send rather than replaying a completed
+   * {@code CompletionStage}. It takes the time by which the request must end, or null for no
+   * limit beyond its own timeout. Default invokes it once, with no limit.
    */
-  protected <T> Uni<T> wrapRequest(String url, Supplier<Uni<T>> uniSupplier) {
-    return uniSupplier.get();
+  protected <T> Uni<T> wrapRequest(String url, Function<Instant, Uni<T>> attempt) {
+    return attempt.apply(null);
   }
 
   /**
-   * Like {@link #wrapRequest(String, Supplier)}, for one request in an operation that started at
+   * Like {@link #wrapRequest(String, Function)}, for one request in an operation that started at
    * {@code startedAt}, such as one page of a paged fetch, so retries across the whole operation
    * share one time budget.
    */
-  protected <T> Uni<T> wrapRequest(String url, Instant startedAt, Supplier<Uni<T>> uniSupplier) {
-    return wrapRequest(url, uniSupplier);
+  protected <T> Uni<T> wrapRequest(
+      String url,
+      Instant startedAt,
+      Function<Instant, Uni<T>> attempt
+  ) {
+    return wrapRequest(url, attempt);
+  }
+
+  /**
+   * The request timeout for a request that must end by {@code endBy}: the default, cut to the time
+   * left. 0, for no {@code endBy}, means the default.
+   */
+  static long timeoutMs(Instant endBy) {
+    if (endBy == null) {
+      return 0;
+    }
+    var left = Duration.between(Instant.now(), endBy).toMillis();
+    // at least 1ms, since a timeout of 0 means the default
+    return Math.max(1, Math.min(left, WebClientFactory.WEBCLIENT_REQUEST_TIMEOUT_MS));
   }
 
   /**
@@ -282,10 +301,11 @@ public abstract class ConfluentRestClient {
               state -> wrapRequest(
                   state.nextUrl,
                   state.startedAt,
-                  () -> Uni.createFrom().completionStage(
+                  endBy -> Uni.createFrom().completionStage(
                       webClientFactory
                           .getWebClient()
                           .getAbs(state.nextUrl)
+                          .timeout(timeoutMs(endBy))
                           .putHeaders(headers)
                           .send()
                           .map(result -> {
@@ -326,10 +346,11 @@ public abstract class ConfluentRestClient {
     try {
       return wrapRequest(
           url,
-          () -> Uni.createFrom().completionStage(
+          endBy -> Uni.createFrom().completionStage(
               webClientFactory
                   .getWebClient()
                   .getAbs(url)
+                  .timeout(timeoutMs(endBy))
                   .putHeaders(headers)
                   .send()
                   .map(result -> {

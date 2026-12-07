@@ -13,7 +13,7 @@ import io.vertx.core.MultiMap;
 import io.vertx.ext.web.client.HttpResponse;
 import jakarta.inject.Inject;
 import java.time.Instant;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 /**
  * Base REST client for CCloud API calls. Adds CCloud-specific auth headers and the
@@ -44,24 +44,32 @@ public abstract class ConfluentCloudRestClient extends ConfluentRestClient {
 
   /**
    * Wrap each outbound request with CCloud's adaptive rate-limit permit acquisition and 429
-   * retry. The supplier produces the inner uni (send + checkResponse + parse + onResponseReceived)
-   * fresh on each subscribe so retries get a new send rather than a replayed CompletionStage.
-   * Each attempt runs under its own rate-limiter permit, and 429s are retried per
-   * {@link CCloudHttpRetryPolicy}, which waits out {@code Retry-After} and logs at ERROR when it
-   * gives up.
+   * retry. {@code attempt} produces the inner uni (send + checkResponse + parse +
+   * onResponseReceived) fresh on each subscribe so retries get a new send rather than a replayed
+   * CompletionStage, and each request ends by the retry budget's deadline. Each attempt runs under
+   * its own rate-limiter permit, and 429s are retried per {@link CCloudHttpRetryPolicy}, which
+   * waits out {@code Retry-After} and logs at ERROR when it gives up.
    */
   @Override
-  protected <T> Uni<T> wrapRequest(String url, Supplier<Uni<T>> uniSupplier) {
-    return wrapRequest(url, null, uniSupplier);
+  protected <T> Uni<T> wrapRequest(String url, Function<Instant, Uni<T>> attempt) {
+    return wrapRequest(url, null, attempt);
   }
 
   /**
-   * Like {@link #wrapRequest(String, Supplier)}, with the retry budget starting at
+   * Like {@link #wrapRequest(String, Function)}, with the retry budget starting at
    * {@code startedAt}.
    */
   @Override
-  protected <T> Uni<T> wrapRequest(String url, Instant startedAt, Supplier<Uni<T>> uniSupplier) {
-    return retryPolicy.applyRetry(url, startedAt, rateLimiter.withPermit(url, uniSupplier));
+  protected <T> Uni<T> wrapRequest(
+      String url,
+      Instant startedAt,
+      Function<Instant, Uni<T>> attempt
+  ) {
+    return retryPolicy.applyRetry(
+        url,
+        startedAt,
+        endBy -> rateLimiter.withPermit(url, () -> attempt.apply(endBy))
+    );
   }
 
   /**
