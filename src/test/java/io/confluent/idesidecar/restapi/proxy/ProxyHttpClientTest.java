@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
-
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.codec.dns.DefaultDnsQuestion;
 import io.netty.handler.codec.dns.DnsRecordType;
@@ -24,12 +24,8 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
-import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.Test;
 
 // Quarkus, because the code under test logs through io.quarkus.logging.Log
@@ -147,6 +143,19 @@ class ProxyHttpClientTest {
   }
 
   @Test
+  void toFailureShouldLeaveTheQueryStringOutOfAnUnparsableUrl() {
+    var url = "http://localhost:8082/a b";
+
+    var failure = ProxyHttpClient.toFailure(
+        context(url + "?email=someone"),
+        new ConnectTimeoutException(CONNECT_TIMEOUT_MESSAGE),
+        TIMEOUT
+    );
+
+    assertEquals("Couldn't connect to " + url + " in time", failure.title());
+  }
+
+  @Test
   void sendShouldLogAFailedRequestWithoutItsQueryString() throws Exception {
     // a port nothing listens on, so the request fails at once
     int port;
@@ -156,54 +165,26 @@ class ProxyHttpClientTest {
     var context = context("http://localhost:%d/kafka/v3/x?email=someone".formatted(port));
     context.setProxyRequestMethod(HttpMethod.GET);
     context.setProxyRequestHeaders(MultiMap.caseInsensitiveMultiMap());
-    var errors = captureErrors();
 
-    try {
+    List<String> errors;
+    try (var logs = LogCapture.of(ProxyHttpClient.class)) {
       new ProxyHttpClient<>(webClientFactory, vertx).send(context, TIMEOUT)
           .toCompletionStage().toCompletableFuture()
+          // the request is meant to fail; only what it logs matters here
           .handle((ok, e) -> e)
           .get(10, TimeUnit.SECONDS);
-    } finally {
-      Logger.getLogger(ProxyHttpClient.class.getName()).removeHandler(errors.handler());
+      errors = logs.messagesAtLeast(Level.SEVERE);
     }
 
     var request = "localhost:%d/kafka/v3/x".formatted(port);
     assertTrue(
-        errors.messages().stream().anyMatch(m -> m.contains(request)),
-        () -> "no ERROR naming the request: " + errors.messages()
+        errors.stream().anyMatch(m -> m.contains(request)),
+        () -> "no ERROR naming the request: " + errors
     );
     assertFalse(
-        errors.messages().stream().anyMatch(m -> m.contains("email=")),
-        () -> "an ERROR logged the query string: " + errors.messages()
+        errors.stream().anyMatch(m -> m.contains("email=")),
+        () -> "an ERROR logged the query string: " + errors
     );
-  }
-
-  private record Captured(java.util.logging.Handler handler, List<String> messages) {
-
-  }
-
-  private static Captured captureErrors() {
-    var messages = new CopyOnWriteArrayList<String>();
-    var handler = new java.util.logging.Handler() {
-      @Override
-      public void publish(LogRecord record) {
-        if (record.getLevel().intValue() >= Level.SEVERE.intValue()) {
-          messages.add(
-              record instanceof ExtLogRecord ext ? ext.getFormattedMessage() : record.getMessage()
-          );
-        }
-      }
-
-      @Override
-      public void flush() {
-      }
-
-      @Override
-      public void close() {
-      }
-    };
-    Logger.getLogger(ProxyHttpClient.class.getName()).addHandler(handler);
-    return new Captured(handler, messages);
   }
 
   private static ProxyContext context(String url) {
