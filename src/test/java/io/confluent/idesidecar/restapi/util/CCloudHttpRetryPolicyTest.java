@@ -33,6 +33,11 @@ class CCloudHttpRetryPolicyTest {
   }
 
   @Test
+  void theSettingsShouldPassWhenTheyAreUsable() {
+    policy.checkSettings();
+  }
+
+  @Test
   void theBudgetMustBePositive() {
     // a 0 would fail every CCloud call at once
     policy.maxTotalMs = 0;
@@ -43,6 +48,59 @@ class CCloudHttpRetryPolicyTest {
         "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be positive, but is 0",
         thrown.getMessage()
     );
+  }
+
+  @Test
+  void theInitialBackoffMustBePositive() {
+    // a 0 wait fails every retry without Retry-After, since a delay must be positive
+    policy.initialBackoffMs = 0;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertTrue(thrown.getMessage().contains("initial-backoff-ms must be positive"));
+  }
+
+  @Test
+  void theMaxBackoffMustNotBeUnderTheInitialBackoff() {
+    policy.maxBackoffMs = policy.initialBackoffMs - 1;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertTrue(thrown.getMessage().contains("max-backoff-ms must be at least"));
+  }
+
+  @Test
+  void theRetriesAndJitterMustNotBeNegative() {
+    policy.maxRetries = -1;
+    assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    policy.maxRetries = 5;
+    policy.jitterFactor = -0.1;
+    assertThrows(IllegalStateException.class, policy::checkSettings);
+  }
+
+  @Test
+  void applyRetryShouldReportAnAttemptCutOffAtTheDeadlineAsTheSpentBudget() {
+    policy.maxTotalMs = 200;
+    var cutOff = new TimeoutException("localhost didn't respond within 0.2s");
+
+    var thrown = assertThrows(
+        CompletionException.class,
+        () -> policy
+            .applyRetry(URL, null, deadline -> Uni.createFrom().item(0)
+                // fails just after the deadline, as a request capped at it does
+                .onItem().delayIt().by(Duration.between(Instant.now(), deadline).plusMillis(5))
+                .onItem().failWith(() -> cutOff))
+            .await().atMost(Duration.ofSeconds(5))
+    );
+
+    var spent = assertInstanceOf(TimeoutException.class, thrown.getCause());
+    assertTrue(spent.getMessage().startsWith("Ran out of the "), spent.getMessage());
+    assertTrue(
+        spent.getMessage().endsWith("(0 retries; last failure: " + cutOff.getMessage() + ")"),
+        spent.getMessage()
+    );
+    assertEquals(cutOff, spent.getCause());
   }
 
   @Test
