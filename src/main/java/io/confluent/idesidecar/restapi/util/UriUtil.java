@@ -24,6 +24,13 @@ public class UriUtil {
   private static final String INVALID_URI = "Invalid URI: ";
 
   /**
+   * The URI without its query string, which can carry an email address, for logs and messages.
+   */
+  public static String withoutQuery(String uri) {
+    return uri.split("\\?", 2)[0];
+  }
+
+  /**
    * Flattens the query parameters from a UriInfo object and returns them as a String. Values of
    * query parameters are automatically encoded.
    *
