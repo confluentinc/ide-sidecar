@@ -2,8 +2,10 @@ package io.confluent.idesidecar.restapi.util;
 
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.quarkus.logging.Log;
+import io.quarkus.runtime.Startup;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.mutiny.Uni;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.time.Duration;
 import java.time.Instant;
@@ -13,6 +15,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.DoubleSupplier;
+import java.util.function.Function;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
@@ -31,6 +34,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * {@link CCloudApiRateLimiter#withPermit}, which callers wrap around each attempt.
  */
 @ApplicationScoped
+@Startup
 @RegisterForReflection
 public class CCloudHttpRetryPolicy {
 
@@ -65,6 +69,19 @@ public class CCloudHttpRetryPolicy {
   long maxTotalMs;
 
   /**
+   * Fail at startup on a budget that isn't positive, which would fail every CCloud call at once.
+   */
+  @PostConstruct
+  void checkSettings() {
+    if (maxTotalMs <= 0) {
+      throw new IllegalStateException(
+          "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be positive, but is %d"
+              .formatted(maxTotalMs)
+      );
+    }
+  }
+
+  /**
    * How long one call, with its retries, may take.
    */
   public Duration budget() {
@@ -97,28 +114,44 @@ public class CCloudHttpRetryPolicy {
    * budget has passed. Logs at ERROR when it gives up.
    */
   public <T> Uni<T> applyRetry(String url, Instant startedAt, Uni<T> source) {
+    return applyRetry(url, startedAt, deadline -> source);
+  }
+
+  /**
+   * Like {@link #applyRetry(String, Instant, Uni)}, handing {@code attempts} the budget's deadline
+   * so each attempt can end its request by then. Otherwise an attempt still in flight at the hard
+   * stop would run on to its own timeout after its caller had been told it failed.
+   */
+  public <T> Uni<T> applyRetry(
+      String url,
+      Instant startedAt,
+      Function<Instant, Uni<T>> attempts
+  ) {
     // per subscription, so a resubscribed source starts over
     return Uni.createFrom().deferred(() -> {
       // one reading of the clock, so a budget that starts now is exactly maxTotalMs
       var now = Instant.now();
       var deadline = (startedAt != null ? startedAt : now).plusMillis(maxTotalMs);
       var left = Duration.between(now, deadline);
-      var attempts = new Attempts();
+      var tried = new Attempts();
       if (!left.isPositive()) {
-        return Uni.createFrom().failure(budgetSpent(url, attempts));
+        return Uni.createFrom().failure(budgetSpent(url, tried));
       }
-      return retryWithin(url, deadline, source, attempts)
+      return retryWithin(url, deadline, attempts.apply(deadline), tried)
+          // an attempt cut off at the deadline is the budget running out, logged once
+          .onFailure(e -> ExceptionUtil.isTimeout(e) && !Instant.now().isBefore(deadline))
+          .transform(e -> budgetSpent(url, tried))
           // a hard stop, so nested fetches add up to a known worst case
-          .ifNoItem().after(left).failWith(() -> budgetSpent(url, attempts));
+          .ifNoItem().after(left).failWith(() -> budgetSpent(url, tried));
     });
   }
 
   private TimeoutException budgetSpent(String url, Attempts attempts) {
     var retries = attempts.retries.get();
     var lastFailure = attempts.lastFailure.get();
-    var message = "Gave up on %s after %s (%d %s%s)".formatted(
-        url,
+    var message = "Ran out of the %s retry budget for %s (%d %s%s)".formatted(
         TimeUtil.humanReadableDuration(Duration.ofMillis(maxTotalMs)),
+        url,
         retries,
         retries == 1 ? "retry" : "retries",
         lastFailure == null ? "" : "; last failure: " + lastFailure.getMessage()

@@ -28,8 +28,10 @@
             max-backoff-ms: 200
             max-retries: 3
             jitter-factor: 0.0
-            # longer than the 1-2s Retry-After waits the tests sit out, shorter than the 30s
-            # one they expect to fail fast on
+            # longer than the waits the tests sit out (up to 3 retries of 1s), and shorter than
+            # the 30s Retry-After they expect to fail fast on, the 12s stall in
+            # CCloudRateLimitRetryTest and the 20s request timeout (else that test sees the
+            # request's own timeout instead of this budget)
             max-total-ms: 10000
       confluent-local:
         resources:
