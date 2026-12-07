@@ -55,7 +55,7 @@ public class CCloudHttpSender {
               // a request already sent runs to its own timeout, but one that waited out the
               // budget for a permit isn't sent at all
               if (Instant.now().isAfter(sendBy)) {
-                var message = "Didn't send %s: its %s retry budget ran out while it waited"
+                var message = "Didn't send %s: its %s retry budget ran out while it waited for a rate-limit permit"
                     .formatted(url, TimeUtil.humanReadableDuration(budget));
                 Log.error(message);
                 return Uni.createFrom().failure(new TimeoutException(message));

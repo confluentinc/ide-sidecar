@@ -18,7 +18,9 @@ import io.quarkus.logging.Log;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.mutiny.Multi;
 import io.smallrye.mutiny.Uni;
+import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.ext.web.client.HttpResponse;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -26,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -81,16 +84,36 @@ public abstract class ConfluentRestClient {
   }
 
   /**
-   * The request timeout for a request that must end by {@code endBy}: the default, cut to the time
-   * left. 0, for no {@code endBy}, means the default.
+   * The timeout for a request sent at {@code now} that must end by {@code endBy}: the default, cut
+   * to the time left. 0, for no {@code endBy}, means the default.
    */
-  static long timeoutMs(Instant endBy) {
+  static long timeoutMs(Instant endBy, Instant now) {
     if (endBy == null) {
       return 0;
     }
-    var left = Duration.between(Instant.now(), endBy).toMillis();
+    // rounded up, so the request ends no sooner than endBy
+    var leftMs = Math.ceilDiv(Duration.between(now, endBy).toNanos(), 1_000_000L);
     // at least 1ms, since a timeout of 0 means the default
-    return Math.max(1, Math.min(left, WebClientFactory.WEBCLIENT_REQUEST_TIMEOUT_MS));
+    return Math.max(1, Math.min(leftMs, WebClientFactory.WEBCLIENT_REQUEST_TIMEOUT_MS));
+  }
+
+  /**
+   * GET {@code url}, ending the request by {@code endBy} (null for no limit beyond its own
+   * timeout), and without sending it once {@code endBy} has passed.
+   */
+  private Future<HttpResponse<Buffer>> get(String url, MultiMap headers, Instant endBy) {
+    var now = Instant.now();
+    if (endBy != null && !now.isBefore(endBy)) {
+      return Future.failedFuture(new TimeoutException(
+          "Didn't send %s: its time ran out first".formatted(UriUtil.withoutQuery(url))
+      ));
+    }
+    return webClientFactory
+        .getWebClient()
+        .getAbs(url)
+        .timeout(timeoutMs(endBy, now))
+        .putHeaders(headers)
+        .send();
   }
 
   /**
@@ -302,12 +325,7 @@ public abstract class ConfluentRestClient {
                   state.nextUrl,
                   state.startedAt,
                   endBy -> Uni.createFrom().completionStage(
-                      webClientFactory
-                          .getWebClient()
-                          .getAbs(state.nextUrl)
-                          .timeout(timeoutMs(endBy))
-                          .putHeaders(headers)
-                          .send()
+                      get(state.nextUrl, headers, endBy)
                           .map(result -> {
                             checkResponse(result, state.nextUrl);
                             // parse before firing onResponseReceived; a subclass may treat that
@@ -347,12 +365,7 @@ public abstract class ConfluentRestClient {
       return wrapRequest(
           url,
           endBy -> Uni.createFrom().completionStage(
-              webClientFactory
-                  .getWebClient()
-                  .getAbs(url)
-                  .timeout(timeoutMs(endBy))
-                  .putHeaders(headers)
-                  .send()
+              get(url, headers, endBy)
                   .map(result -> {
                     checkResponse(result, url);
                     // parse before firing onResponseReceived; see listItems

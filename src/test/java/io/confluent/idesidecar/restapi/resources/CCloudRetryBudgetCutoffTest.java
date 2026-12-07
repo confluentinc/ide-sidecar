@@ -5,7 +5,7 @@ import static io.confluent.idesidecar.restapi.testutil.QueryResourceUtil.queryGr
 import static io.confluent.idesidecar.restapi.testutil.ShortRetryBudgetProfile.BUDGET_MS;
 import static io.confluent.idesidecar.restapi.testutil.ShortRetryBudgetProfile.REQUEST_TIMEOUT_MS;
 import static io.confluent.idesidecar.restapi.testutil.ShortRetryBudgetProfile.RETRY_AFTER_SECONDS;
-import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +13,7 @@ import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.testutil.ShortRetryBudgetProfile;
 import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.confluent.idesidecar.restapi.util.CCloudHttpRetryPolicy;
@@ -23,12 +24,8 @@ import jakarta.inject.Inject;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import java.util.logging.Logger;
-import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -51,10 +48,7 @@ class CCloudRetryBudgetCutoffTest extends ConfluentQueryResourceTestBase {
         }
       }
       """.formatted(CONNECTION_ID);
-  // the retry policy and the request deadline both log under this package
-  private static final Logger UTIL_LOGGER =
-      Logger.getLogger(CCloudHttpRetryPolicy.class.getPackageName());
-  /** Scheduling slack for "ends with the budget". */
+  /** Scheduling slack after the caller is answered. */
   private static final long SLACK_MS = 500;
 
   @Inject
@@ -79,26 +73,26 @@ class CCloudRetryBudgetCutoffTest extends ConfluentQueryResourceTestBase {
     stubEnvironments("stalled", "stalled", WireMock.aResponse()
         .withStatus(200)
         .withFixedDelay((int) (BUDGET_MS + REQUEST_TIMEOUT_MS)));
-    var logs = new CopyOnWriteArrayList<LogRecord>();
-    var capture = capture(logs);
-    UTIL_LOGGER.addHandler(capture);
     var started = Instant.now();
 
     Instant answered;
-    try {
+    List<LogRecord> logs;
+    // the retry policy and the request deadline both log under this package
+    try (var capture = LogCapture.ofPackage(CCloudHttpRetryPolicy.class)) {
       queryGraphQLRaw(ENVIRONMENTS_QUERY)
-          .body("errors[0].message", containsString("budget"));
+          .body("errors[0].message", startsWith("Ran out of the 3s retry budget for "));
       answered = Instant.now();
       // past when the retry's own request timeout would have ended
       Thread.sleep(REQUEST_TIMEOUT_MS);
-    } finally {
-      UTIL_LOGGER.removeHandler(capture);
+      logs = capture.records();
     }
 
     var tookMs = Duration.between(started, answered).toMillis();
-    assertTrue(tookMs < BUDGET_MS + SLACK_MS, "answered after " + tookMs + "ms");
-    var errors = logs.stream().filter(r -> r.getLevel().intValue() >= Level.SEVERE.intValue());
-    assertEquals(1, errors.count(), () -> "expected one give-up ERROR: " + messages(logs));
+    assertTrue(tookMs < BUDGET_MS + REQUEST_TIMEOUT_MS / 2, "answered after " + tookMs + "ms");
+    var errors = logs.stream()
+        .filter(r -> r.getLevel().intValue() >= Level.SEVERE.intValue())
+        .toList();
+    assertEquals(1, errors.size(), () -> "expected one give-up ERROR: " + messages(logs));
     var late = logs.stream()
         .filter(r -> r.getInstant().isAfter(answered.plusMillis(SLACK_MS)))
         .toList();
@@ -106,7 +100,9 @@ class CCloudRetryBudgetCutoffTest extends ConfluentQueryResourceTestBase {
   }
 
   private void stubEnvironments(
-      String state, String nextState, ResponseDefinitionBuilder response
+      String state,
+      String nextState,
+      ResponseDefinitionBuilder response
   ) {
     wireMock.register(
         WireMock
@@ -119,28 +115,7 @@ class CCloudRetryBudgetCutoffTest extends ConfluentQueryResourceTestBase {
     );
   }
 
-  private static Handler capture(List<LogRecord> logs) {
-    return new Handler() {
-      @Override
-      public void publish(LogRecord record) {
-        if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
-          logs.add(record);
-        }
-      }
-
-      @Override
-      public void flush() {
-      }
-
-      @Override
-      public void close() {
-      }
-    };
-  }
-
   private static List<String> messages(List<LogRecord> logs) {
-    return logs.stream()
-        .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
-        .toList();
+    return logs.stream().map(LogCapture::message).toList();
   }
 }
