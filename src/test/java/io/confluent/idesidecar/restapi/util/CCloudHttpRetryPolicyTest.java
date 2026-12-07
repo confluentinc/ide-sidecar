@@ -33,6 +33,19 @@ class CCloudHttpRetryPolicyTest {
   }
 
   @Test
+  void theBudgetMustBePositive() {
+    // a 0 would fail every CCloud call at once
+    policy.maxTotalMs = 0;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertEquals(
+        "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be positive, but is 0",
+        thrown.getMessage()
+    );
+  }
+
+  @Test
   void shouldWaitAtLeastRetryAfter() {
     var wait = policy.nextDelay(0, 30, NOW, FAR_DEADLINE, () -> 0.0);
 
@@ -113,7 +126,9 @@ class CCloudHttpRetryPolicyTest {
 
     assertInstanceOf(TimeoutException.class, thrown.getCause());
     // 5s is the budget shortenWaits sets
-    assertEquals("Gave up on " + URL + " after 5s (0 retries)", thrown.getCause().getMessage());
+    assertEquals(
+        "Ran out of the 5s retry budget for " + URL + " (0 retries)", thrown.getCause().getMessage()
+    );
     assertEquals(0, attempts.get());
   }
 
