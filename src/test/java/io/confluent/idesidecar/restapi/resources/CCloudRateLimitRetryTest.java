@@ -261,8 +261,8 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
     // act and assert
     queryGraphQLRaw(ENVIRONMENTS_QUERY)
         .body("errors", notNullValue())
-        .body("errors[0].message", containsString("Gave up on "))
-        .body("errors[0].message", containsString(" after 10s (0 retries)"));
+        .body("errors[0].message", containsString("Ran out of the "))
+        .body("errors[0].message", containsString("10s retry budget for "));
   }
 
   @Test
