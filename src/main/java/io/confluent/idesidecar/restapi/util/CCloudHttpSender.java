@@ -45,7 +45,7 @@ public class CCloudHttpSender {
       Supplier<Future<HttpResponse<Buffer>>> sender) {
     Promise<HttpResponse<Buffer>> promise = Promise.promise();
     // through a method: retryPolicy is a CDI client proxy, which only delegates method calls
-    // https://github.com/quarkusio/quarkus/blob/3.27.0/docs/src/main/asciidoc/cdi.adoc#L228
+    // https://github.com/quarkusio/quarkus/blob/3.27.0/docs/src/main/asciidoc/cdi.adoc?plain=1#L228
     var budget = retryPolicy.budget();
     var sendBy = Instant.now().plus(budget);
     retryPolicy.applyRetryWithoutCutoff(url,
@@ -55,7 +55,7 @@ public class CCloudHttpSender {
               // a request already sent runs to its own timeout, but one that waited out the
               // budget for a permit isn't sent at all
               if (Instant.now().isAfter(sendBy)) {
-                var message = "Gave up on %s: its %s budget ran out before it could be sent"
+                var message = "Didn't send %s: its %s retry budget ran out while it waited"
                     .formatted(url, TimeUtil.humanReadableDuration(budget));
                 Log.error(message);
                 return Uni.createFrom().failure(new TimeoutException(message));
