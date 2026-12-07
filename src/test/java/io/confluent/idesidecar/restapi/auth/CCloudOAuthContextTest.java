@@ -16,6 +16,7 @@ import io.confluent.idesidecar.restapi.auth.CCloudOAuthContext.ExchangeControlPl
 import io.confluent.idesidecar.restapi.connections.ConnectionStateManager;
 import io.confluent.idesidecar.restapi.exceptions.CCloudAuthenticationFailedException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.util.CCloud;
 import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.confluent.idesidecar.restapi.util.CCloudTestUtil;
@@ -28,15 +29,9 @@ import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.logging.Handler;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
-import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -58,7 +53,6 @@ class CCloudOAuthContextTest {
   CCloudTestUtil ccloudTestUtil;
 
   private static final int AWAIT_COMPLETION_TIMEOUT_SEC = 5;
-  private static final Logger CONTEXT_LOGGER = Logger.getLogger(CCloudOAuthContext.class.getName());
   // Rate-limit tests pay ~1s of bucket-wait per 429 (resetSeconds clamps to 1.0 minimum), so a
   // single retry + a sustained-429 exhaustion sequence both need a more generous deadline.
   private static final int RATE_LIMIT_TIMEOUT_SEC = 15;
@@ -567,23 +561,20 @@ class CCloudOAuthContextTest {
                     .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
             .atPriority(50)
     );
-    var records = new CopyOnWriteArrayList<LogRecord>();
-    var capture = captureLogs(records);
+    var logs = LogCapture.of(CCloudOAuthContext.class);
     var authContext = new CCloudOAuthContext();
     await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
 
-    try {
+    try (logs) {
       for (int i = 0; i < 3; i++) {
         assertFalse(await(authContext.checkAuthenticationStatus()));
       }
       wireMock.removeStubMapping(rejected);
       assertTrue(await(authContext.checkAuthenticationStatus()));
-    } finally {
-      CONTEXT_LOGGER.removeHandler(capture);
     }
 
-    assertEquals(1, logged(records, Level.SEVERE, "token is expired"));
-    assertEquals(1, logged(records, Level.INFO, "accepted"));
+    assertEquals(1, logged(logs, Level.SEVERE, "token is expired"));
+    assertEquals(1, logged(logs, Level.INFO, "accepted"));
   }
 
   @Test
@@ -595,11 +586,10 @@ class CCloudOAuthContextTest {
                     .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
             .atPriority(50)
     );
-    var records = new CopyOnWriteArrayList<LogRecord>();
-    var capture = captureLogs(records);
+    var logs = LogCapture.of(CCloudOAuthContext.class);
     var authContext = new CCloudOAuthContext();
 
-    try {
+    try (logs) {
       await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
       await(authContext.checkAuthenticationStatus());
       await(authContext.checkAuthenticationStatus());
@@ -613,13 +603,11 @@ class CCloudOAuthContextTest {
       await(authContext.refresh(null));
       wireMock.removeStubMapping(rejected);
       await(authContext.checkAuthenticationStatus());
-    } finally {
-      CONTEXT_LOGGER.removeHandler(capture);
     }
 
     // a refresh doesn't end the run; the next accepted check does
-    assertEquals(1, logged(records, Level.SEVERE, "token is expired"));
-    assertEquals(1, logged(records, Level.INFO, "accepted this connection's session again"));
+    assertEquals(1, logged(logs, Level.SEVERE, "token is expired"));
+    assertEquals(1, logged(logs, Level.INFO, "accepted this connection's session again"));
   }
 
   @Test
@@ -632,21 +620,18 @@ class CCloudOAuthContextTest {
                     .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
             .atPriority(50)
     );
-    var records = new CopyOnWriteArrayList<LogRecord>();
-    var capture = captureLogs(records);
+    var logs = LogCapture.of(CCloudOAuthContext.class);
     var authContext = new CCloudOAuthContext();
 
-    try {
+    try (logs) {
       await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
       var check = authContext.checkAuthenticationStatus();
       // signing in again replaces the token the check sent before its answer arrives
       await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
       await(check);
-    } finally {
-      CONTEXT_LOGGER.removeHandler(capture);
     }
 
-    assertEquals(0, logged(records, Level.SEVERE, "token is expired"));
+    assertEquals(0, logged(logs, Level.SEVERE, "token is expired"));
   }
 
   @Test
@@ -658,22 +643,19 @@ class CCloudOAuthContextTest {
                     .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
             .atPriority(50)
     );
-    var records = new CopyOnWriteArrayList<LogRecord>();
-    var capture = captureLogs(records);
+    var logs = LogCapture.of(CCloudOAuthContext.class);
     var authContext = new CCloudOAuthContext();
 
-    try {
+    try (logs) {
       await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
       await(authContext.checkAuthenticationStatus());
       await(authContext.checkAuthenticationStatus());
       await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
       await(authContext.checkAuthenticationStatus());
-    } finally {
-      CONTEXT_LOGGER.removeHandler(capture);
     }
 
     // one for each session
-    assertEquals(2, logged(records, Level.SEVERE, "token is expired"));
+    assertEquals(2, logged(logs, Level.SEVERE, "token is expired"));
   }
 
   @Test
@@ -1034,33 +1016,8 @@ class CCloudOAuthContextTest {
     }
   }
 
-  /**
-   * Collect what {@link CCloudOAuthContext} logs into {@code records} until the returned handler is
-   * removed from {@link #CONTEXT_LOGGER}.
-   */
-  private static Handler captureLogs(List<LogRecord> records) {
-    var handler = new Handler() {
-      @Override
-      public void publish(LogRecord record) {
-        records.add(record);
-      }
-
-      @Override
-      public void flush() {
-      }
-
-      @Override
-      public void close() {
-      }
-    };
-    CONTEXT_LOGGER.addHandler(handler);
-    return handler;
-  }
-
-  private static long logged(List<LogRecord> records, Level level, String text) {
-    return records.stream()
-        .filter(r -> r.getLevel().equals(level))
-        .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
+  private static long logged(LogCapture logs, Level level, String text) {
+    return logs.messages(level).stream()
         .filter(message -> message != null && message.contains(text))
         .count();
   }
