@@ -4,6 +4,7 @@ import io.confluent.idesidecar.restapi.exceptions.Failure;
 import io.confluent.idesidecar.restapi.exceptions.ProcessorFailedException;
 import io.confluent.idesidecar.restapi.util.ExceptionUtil;
 import io.confluent.idesidecar.restapi.util.TimeUtil;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.quarkus.logging.Log;
 import io.vertx.core.Future;
@@ -61,7 +62,7 @@ public class ProxyHttpClient<T extends ProxyContext> {
                   throwable,
                   "Proxied %s %s failed",
                   context.getProxyRequestMethod(),
-                  context.getProxyRequestAbsoluteUrl()
+                  UriUtil.withoutQuery(context.getProxyRequestAbsoluteUrl())
               );
               return Future.failedFuture(
                   new ProcessorFailedException(toFailure(context, throwable, timeout))
@@ -98,16 +99,16 @@ public class ProxyHttpClient<T extends ProxyContext> {
   }
 
   /**
-   * The URL's host, or the whole URL when {@link URI} can't parse it (Vert.x's parser is more
-   * lenient).
+   * The URL's host, or the URL without its query string when {@link URI} can't parse it (Vert.x's
+   * parser is more lenient).
    */
   private static String hostOf(String url) {
     try {
       var host = URI.create(url).getHost();
-      return host != null ? host : url;
+      return host != null ? host : UriUtil.withoutQuery(url);
     } catch (IllegalArgumentException e) {
-      Log.errorf(e, "Couldn't read the host of proxied URL %s", url);
-      return url;
+      Log.errorf(e, "Couldn't read the host of proxied URL %s", UriUtil.withoutQuery(url));
+      return UriUtil.withoutQuery(url);
     }
   }
 }

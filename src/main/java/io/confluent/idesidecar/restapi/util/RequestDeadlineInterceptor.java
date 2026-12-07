@@ -104,8 +104,7 @@ final class RequestDeadlineInterceptor implements Handler<HttpContext<?>> {
       this.timeout = new TimeoutException(
           "%s didn't respond within %s".formatted(options.getHost(), limit)
       );
-      // the path without its query string, which can carry an email address
-      var path = options.getURI().split("\\?", 2)[0];
+      var path = UriUtil.withoutQuery(options.getURI());
       this.gaveUp = "Gave up on %s %s%s after %s".formatted(
           options.getMethod(), options.getHost(), path, limit
       );
