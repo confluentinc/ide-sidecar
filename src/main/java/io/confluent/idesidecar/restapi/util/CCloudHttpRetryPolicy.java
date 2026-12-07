@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.DoubleSupplier;
@@ -37,6 +38,18 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 @Startup
 @RegisterForReflection
 public class CCloudHttpRetryPolicy {
+
+  /**
+   * How long past the deadline the hard stop waits. A request is cut off at the deadline itself,
+   * so this only ends what's still waiting then, such as for a rate-limiter permit.
+   */
+  private static final Duration HARD_STOP_GRACE = Duration.ofMillis(250);
+
+  /**
+   * How early a timeout can fail and still count as the budget running out, since the request's
+   * timer and this class's clock aren't the same clock.
+   */
+  private static final Duration DEADLINE_SLACK = Duration.ofMillis(50);
 
   @ConfigProperty(
       name = "ide-sidecar.connections.ccloud.rate-limit.retry.initial-backoff-ms",
@@ -69,14 +82,26 @@ public class CCloudHttpRetryPolicy {
   long maxTotalMs;
 
   /**
-   * Fail at startup on a budget that isn't positive, which would fail every CCloud call at once.
+   * Fail at startup on settings that would break every CCloud call or retry: a budget or first
+   * wait that isn't positive, a longest wait under the first, or a negative retry count or jitter.
    */
   @PostConstruct
   void checkSettings() {
-    if (maxTotalMs <= 0) {
+    check(maxTotalMs > 0, "max-total-ms must be positive, but is %d", maxTotalMs);
+    check(initialBackoffMs > 0, "initial-backoff-ms must be positive, but is %d", initialBackoffMs);
+    check(
+        maxBackoffMs >= initialBackoffMs,
+        "max-backoff-ms must be at least initial-backoff-ms (%d), but is %d",
+        initialBackoffMs, maxBackoffMs
+    );
+    check(maxRetries >= 0, "max-retries must not be negative, but is %d", maxRetries);
+    check(jitterFactor >= 0, "jitter-factor must not be negative, but is %s", jitterFactor);
+  }
+
+  private static void check(boolean ok, String message, Object... args) {
+    if (!ok) {
       throw new IllegalStateException(
-          "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be positive, but is %d"
-              .formatted(maxTotalMs)
+          "ide-sidecar.connections.ccloud.rate-limit.retry." + message.formatted(args)
       );
     }
   }
@@ -118,14 +143,14 @@ public class CCloudHttpRetryPolicy {
   }
 
   /**
-   * Like {@link #applyRetry(String, Instant, Uni)}, handing {@code attempts} the budget's deadline
-   * so each attempt can end its request by then. Otherwise an attempt still in flight at the hard
-   * stop would run on to its own timeout after its caller had been told it failed.
+   * Like {@link #applyRetry(String, Instant, Uni)}, handing {@code attempt} the budget's deadline
+   * so each request can end by then. Otherwise a request still in flight at the hard stop would
+   * run on to its own timeout after its caller had been told it failed.
    */
   public <T> Uni<T> applyRetry(
       String url,
       Instant startedAt,
-      Function<Instant, Uni<T>> attempts
+      Function<Instant, Uni<T>> attempt
   ) {
     // per subscription, so a resubscribed source starts over
     return Uni.createFrom().deferred(() -> {
@@ -133,22 +158,28 @@ public class CCloudHttpRetryPolicy {
       var now = Instant.now();
       var deadline = (startedAt != null ? startedAt : now).plusMillis(maxTotalMs);
       var left = Duration.between(now, deadline);
-      var tried = new Attempts();
+      var attempts = new Attempts();
       if (!left.isPositive()) {
-        return Uni.createFrom().failure(budgetSpent(url, tried));
+        return Uni.createFrom().failure(budgetSpent(url, attempts, null));
       }
-      return retryWithin(url, deadline, attempts.apply(deadline), tried)
-          // an attempt cut off at the deadline is the budget running out, logged once
-          .onFailure(e -> ExceptionUtil.isTimeout(e) && !Instant.now().isBefore(deadline))
-          .transform(e -> budgetSpent(url, tried))
-          // a hard stop, so nested fetches add up to a known worst case
-          .ifNoItem().after(left).failWith(() -> budgetSpent(url, tried));
+      return retryWithin(url, deadline, attempt.apply(deadline), attempts)
+          // a request cut off at the deadline is the budget running out
+          .onFailure(e -> ExceptionUtil.isTimeout(e)
+              && !Instant.now().isBefore(deadline.minus(DEADLINE_SLACK)))
+          .transform(e -> budgetSpent(url, attempts, e))
+          // a backstop, so nested fetches add up to a known worst case
+          .ifNoItem().after(left.plus(HARD_STOP_GRACE))
+          .failWith(() -> budgetSpent(url, attempts, null));
     });
   }
 
-  private TimeoutException budgetSpent(String url, Attempts attempts) {
+  /**
+   * The failure for a call whose budget ran out, logged at ERROR once per call. {@code cutOff} is
+   * the request the deadline ended, if any.
+   */
+  private TimeoutException budgetSpent(String url, Attempts attempts, Throwable cutOff) {
     var retries = attempts.retries.get();
-    var lastFailure = attempts.lastFailure.get();
+    var lastFailure = cutOff != null ? cutOff : attempts.lastFailure.get();
     var message = "Ran out of the %s retry budget for %s (%d %s%s)".formatted(
         TimeUtil.humanReadableDuration(Duration.ofMillis(maxTotalMs)),
         url,
@@ -156,17 +187,29 @@ public class CCloudHttpRetryPolicy {
         retries == 1 ? "retry" : "retries",
         lastFailure == null ? "" : "; last failure: " + lastFailure.getMessage()
     );
-    Log.error(message);
-    return new TimeoutException(message);
+    // the deadline's cut-off and the hard stop can both fire at about the same time
+    if (attempts.reported.compareAndSet(false, true)) {
+      Log.error(message);
+    }
+    var spent = new TimeoutException(message);
+    if (cutOff != null) {
+      spent.initCause(cutOff);
+    }
+    return spent;
   }
 
   /**
-   * The retries one call has made so far, and the last failure it retried.
+   * The retries one call has made so far, the last failure it retried, and whether it has
+   * reported running out of budget.
    */
-  private record Attempts(AtomicInteger retries, AtomicReference<Throwable> lastFailure) {
+  private record Attempts(
+      AtomicInteger retries,
+      AtomicReference<Throwable> lastFailure,
+      AtomicBoolean reported
+  ) {
 
     Attempts() {
-      this(new AtomicInteger(), new AtomicReference<>());
+      this(new AtomicInteger(), new AtomicReference<>(), new AtomicBoolean());
     }
   }
 

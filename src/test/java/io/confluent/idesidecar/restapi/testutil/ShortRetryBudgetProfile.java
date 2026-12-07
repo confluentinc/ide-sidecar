@@ -9,9 +9,11 @@ import java.util.Map;
  */
 public class ShortRetryBudgetProfile extends NoAccessFilterProfile {
 
+  /** The WebClient request timeout. */
   public static final long REQUEST_TIMEOUT_MS = 2_000;
+  /** The CCloud retry budget, under the first wait plus a request timeout. */
   public static final long BUDGET_MS = 3_000;
-  /** Ends inside the budget, leaving less than a request timeout for the retry. */
+  /** The wait a 429 asks for: inside the budget, leaving less than a request timeout. */
   public static final int RETRY_AFTER_SECONDS = 2;
 
   @Override
@@ -23,6 +25,8 @@ public class ShortRetryBudgetProfile extends NoAccessFilterProfile {
     overrides.put(
         "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms", String.valueOf(BUDGET_MS)
     );
+    // no jitter, so the retry starts when Retry-After says
+    overrides.put("ide-sidecar.connections.ccloud.rate-limit.retry.jitter-factor", "0");
     return overrides;
   }
 }
