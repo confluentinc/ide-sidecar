@@ -9,6 +9,7 @@ import io.confluent.idesidecar.restapi.exceptions.ProcessorFailedException;
 import io.confluent.idesidecar.restapi.models.Preferences.PreferencesSpec;
 import io.confluent.idesidecar.restapi.proxy.ProxyContext;
 import io.confluent.idesidecar.restapi.proxy.ProxyHttpClient;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.testutil.ShortWebClientTimeoutProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -32,14 +33,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
-import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -158,35 +155,14 @@ class WebClientDeadlineTest {
   @Test
   void requestWithoutItsOwnTimeoutShouldGiveUpAtTheDefaultTimeout() throws Exception {
     var url = "http://localhost:%d/trickle?email=someone".formatted(startTrickleServer());
-    var warnings = new CopyOnWriteArrayList<String>();
-    var capture = new java.util.logging.Handler() {
-      @Override
-      public void publish(LogRecord record) {
-        if (record.getLevel().equals(Level.WARNING)) {
-          warnings.add(
-              record instanceof ExtLogRecord ext ? ext.getFormattedMessage() : record.getMessage()
-          );
-        }
-      }
-
-      @Override
-      public void flush() {
-      }
-
-      @Override
-      public void close() {
-      }
-    };
-    // the package's logger, since the deadline is an inner class with its own logger name
-    var logger = Logger.getLogger(RequestDeadlineInterceptor.class.getPackageName());
-    logger.addHandler(capture);
     var started = System.nanoTime();
 
     Throwable failure;
-    try {
+    List<String> warnings;
+    // the package's logger, since the deadline is an inner class with its own logger name
+    try (var logs = LogCapture.ofPackage(RequestDeadlineInterceptor.class)) {
       failure = awaitFailure(webClientFactory.getWebClient().getAbs(url).send());
-    } finally {
-      logger.removeHandler(capture);
+      warnings = logs.messages(Level.WARNING);
     }
 
     assertInstanceOf(TimeoutException.class, failure);
