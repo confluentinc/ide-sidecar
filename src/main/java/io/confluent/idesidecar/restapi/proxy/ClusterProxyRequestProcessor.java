@@ -162,7 +162,10 @@ public class ClusterProxyRequestProcessor extends
   static Failure toFailure(
       ClusterProxyContext context, IOException e, Instant deadline, Duration timeout
   ) {
-    var detail = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+    // a URI parse error's message quotes the URL, query string included
+    var detail = Objects.requireNonNullElse(
+        UriUtil.redactUrls(e.getMessage()), e.getClass().getSimpleName()
+    );
     if (e instanceof SocketTimeoutException) {
       var timedOut = context.error("proxy_timeout", detail);
       return Instant.now().isBefore(deadline)

@@ -20,6 +20,44 @@ public class UriUtilTest {
   UriUtil uriUtil;
 
   @Test
+  void redactUrlsShouldLeaveTheQueryUserInfoAndFragmentOutOfEachUrl() {
+    // a URI parse error quotes the input whole, where a malformed query can contain spaces
+    assertRedacted(
+        "Illegal character in query at index 15: /next?token=abc def",
+        "Illegal character in query at index 15: /next?<redacted>"
+    );
+    assertRedacted(
+        "Illegal character in query at index 0: ?token=abc def",
+        "Illegal character in query at index 0: ?<redacted>"
+    );
+    assertRedacted(
+        "GET https://user:p@ss@host:8443/a/b#frag", "GET https://host:8443/a/b#<redacted>"
+    );
+    assertRedacted("https://key:se/cret@host:8081/x", "https://host:8081/x");
+    assertRedacted("https://key:p#ss@host/x", "https://host/x");
+    assertRedacted("http://[::1]?token=abc", "http://[::1]?<redacted>");
+    assertRedacted("x~?token=abc and more", "x~?<redacted> and more");
+    assertRedacted("f(a)?token=abc", "f(a)?<redacted>");
+    assertRedacted("body \"?code=abc\" rejected", "body \"?<redacted>\" rejected");
+    assertRedacted(
+        "HTTP Request to /x?y=1 failed, error id: abc",
+        "HTTP Request to /x?<redacted> failed, error id: abc"
+    );
+    // user info runs to the last @, so a path with one loses its host too
+    assertRedacted("http://host:1/a@b", "http://b");
+    assertRedacted("connection reset", "connection reset");
+    assertRedacted("Is it up? Not yet", "Is it up? Not yet");
+    assertRedacted("attempt #2 failed", "attempt #2 failed");
+    assertEquals(null, UriUtil.redactUrls(null));
+  }
+
+  private static void assertRedacted(String text, String expected) {
+    assertEquals(expected, UriUtil.redactUrls(text));
+    // so a second log handler leaves it alone
+    assertEquals(expected, UriUtil.redactUrls(expected));
+  }
+
+  @Test
   void withoutQueryShouldKeepOnlyTheSchemeHostAndPath() {
     var base = "https://api.confluent.cloud/org/v2/environments";
 
