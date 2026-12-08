@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.confluent.idesidecar.restapi.exceptions.Failure;
 import io.confluent.idesidecar.restapi.testutil.LogCapture;
+import io.confluent.idesidecar.restapi.util.RedactUrlsLogFilter;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.codec.dns.DefaultDnsQuestion;
@@ -200,6 +201,36 @@ class ProxyHttpClientTest {
         errors.stream().anyMatch(m -> m.contains("email=")),
         () -> "an ERROR logged the query string: " + errors
     );
+  }
+
+  @Test
+  void aFailureShouldLeaveAQuotedQueryOutOfTheLogAndTheResponse() {
+    // Vert.x's message for a malformed redirect quotes it whole
+    var malformed = new IllegalArgumentException(
+        "Illegal character in query at index 15: /next?token=abc def"
+    );
+    var context = context(URL);
+    context.setProxyRequestMethod(HttpMethod.GET);
+
+    Failure failure;
+    List<LogRecord> logged;
+    try (var logs = LogCapture.of(ProxyHttpClient.class)) {
+      ProxyHttpClient.logFailure(context, malformed);
+      failure = ProxyHttpClient.toFailure(context, malformed, TIMEOUT);
+      logged = logs.records();
+    }
+    // as the log handlers do
+    logged.forEach(new RedactUrlsLogFilter()::isLoggable);
+
+    assertFalse(logged.isEmpty());
+    for (var record : logged) {
+      assertFalse(LogCapture.message(record).contains("token="), LogCapture.message(record));
+      for (var cause = record.getThrown(); cause != null; cause = cause.getCause()) {
+        assertFalse(cause.toString().contains("token="), cause.toString());
+      }
+    }
+    var detail = failure.errors().get(0).detail();
+    assertFalse(detail.contains("token="), detail);
   }
 
   private static ProxyContext context(String url) {

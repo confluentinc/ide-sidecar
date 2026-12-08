@@ -75,36 +75,6 @@ public final class ExceptionUtil {
   }
 
   /**
-   * Whether {@code t}, or anything in its cause chain, is a timeout (see {@link #isTimeoutType}).
-   */
-  public static boolean isTimeout(Throwable t) {
-    return findTimeout(t) != null;
-  }
-
-  /**
-   * Whether {@code t} timed out before a connection was made: a connect timeout, a DNS lookup that
-   * timed out, or a TLS handshake that timed out.
-   */
-  public static boolean isConnectTimeout(Throwable t) {
-    var unknownHost = findCause(t, UnknownHostException.class);
-    return findCause(t, ConnectTimeoutException.class) != null
-        || findCause(t, SslHandshakeTimeoutException.class) != null
-        || (unknownHost != null && isTimeout(unknownHost));
-  }
-
-  public static Throwable unwrapWithCombinedMessage(Throwable t) {
-    if (t.getCause() != null) {
-      return new Throwable(
-          t.getMessage()
-              + " caused by: "
-              + unwrapWithCombinedMessage(t.getCause()).getMessage(),
-          t.getCause()
-      );
-    }
-    return t;
-  }
-
-  /**
    * {@code t} for logging, with {@link UriUtil#redactUrls} applied to each message in it: {@code t}
    * itself when no message changes, otherwise a copy of the chain that keeps each exception's type
    * name, stack trace and suppressed exceptions. The copies' own class shows as the type in JSON
@@ -179,4 +149,35 @@ public final class ExceptionUtil {
       return description;
     }
   }
+
+  /**
+   * Whether {@code t}, or anything in its cause chain, is a timeout (see {@link #isTimeoutType}).
+   */
+  public static boolean isTimeout(Throwable t) {
+    return findTimeout(t) != null;
+  }
+
+  /**
+   * Whether {@code t} timed out before a connection was made: a connect timeout, a DNS lookup that
+   * timed out, or a TLS handshake that timed out.
+   */
+  public static boolean isConnectTimeout(Throwable t) {
+    var unknownHost = findCause(t, UnknownHostException.class);
+    return findCause(t, ConnectTimeoutException.class) != null
+        || findCause(t, SslHandshakeTimeoutException.class) != null
+        || (unknownHost != null && isTimeout(unknownHost));
+  }
+
+  public static Throwable unwrapWithCombinedMessage(Throwable t) {
+    if (t.getCause() != null) {
+      return new Throwable(
+          t.getMessage()
+              + " caused by: "
+              + unwrapWithCombinedMessage(t.getCause()).getMessage(),
+          t.getCause()
+      );
+    }
+    return t;
+  }
+
 }
