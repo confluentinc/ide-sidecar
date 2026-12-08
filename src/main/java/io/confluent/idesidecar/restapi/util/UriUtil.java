@@ -24,6 +24,24 @@ public class UriUtil {
   private static final String INVALID_URI = "Invalid URI: ";
 
   /**
+   * The URI without its user info, query string or fragment, which can carry a password, an email
+   * address or a token. Every URL in a log line, exception message or user-facing error goes
+   * through this.
+   */
+  public static String withoutQuery(String uri) {
+    var withoutQuery = uri.split("[?#]", 2)[0];
+    var authority = withoutQuery.indexOf("//");
+    if (authority < 0) {
+      return withoutQuery;
+    }
+    var path = withoutQuery.indexOf('/', authority + 2);
+    var userInfoEnd = withoutQuery.lastIndexOf('@', path < 0 ? withoutQuery.length() : path);
+    return userInfoEnd < authority
+        ? withoutQuery
+        : withoutQuery.substring(0, authority + 2) + withoutQuery.substring(userInfoEnd + 1);
+  }
+
+  /**
    * Flattens the query parameters from a UriInfo object and returns them as a String. Values of
    * query parameters are automatically encoded.
    *
