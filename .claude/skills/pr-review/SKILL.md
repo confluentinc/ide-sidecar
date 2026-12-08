@@ -154,6 +154,8 @@ Scan the diff for these patterns:
 6. **Breaking API changes** - REST/GraphQL endpoint modifications without versioning
 7. **Security concerns** - Hardcoded secrets, command injection, OWASP Top 10 vulnerabilities
 8. **Null safety** - Missing null checks on external inputs
+9. **HTTP clients bypassing the default timeout** - `WebClient.create(...)` outside `WebClientFactory` (skips the default request timeout and the deadline over the whole exchange), a `.timeout(...)` that repeats the default (`ide-sidecar.webclient.request-timeout-seconds`), or a `.timeout(...)` longer than the longest of the request, consume and Flink timeouts (`ide-sidecar.webclient.ccloud-consume-timeout-seconds`, `ide-sidecar.webclient.ccloud-flink-timeout-seconds`) without raising `ide-sidecar.webclient.idle-timeout-seconds` above it
+10. **URLs in logs and errors with their query string** - a URL in a log line, exception message or user-facing error that doesn't go through `UriUtil.withoutQuery` (a query string can carry an email address or a token)
 
 ### Step 5: Provide Structured Feedback
 
