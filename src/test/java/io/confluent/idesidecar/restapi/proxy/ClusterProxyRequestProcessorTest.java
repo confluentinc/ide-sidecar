@@ -94,6 +94,19 @@ class ClusterProxyRequestProcessorTest {
   }
 
   @Test
+  void shouldLeaveAQuotedQueryOutOfTheErrorItReturns() throws Exception {
+    // a URI parse error quotes the input whole
+    failWith(new IOException("Illegal character in query at index 4: /x?token=abc def"));
+
+    var failure = failureOf(processor.process(directSchemaRegistryContext()));
+
+    assertEquals("500", failure.status());
+    var detail = failure.errors().getFirst().detail();
+    assertTrue(!failure.title().contains("token="), failure.title());
+    assertTrue(!detail.contains("token="), detail);
+  }
+
+  @Test
   void shouldPassRetryAfterOnWhenSchemaRegistryStillAsksToWait() throws Exception {
     var tooManyRequests = new RestClientException("Too many requests", 429, 42900);
     failWith(new RetryAfterException(tooManyRequests, Duration.ofSeconds(30), "retries ran out"));

@@ -7,6 +7,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -22,6 +23,40 @@ public class UriUtil {
   public static final String QUERY_PARAMETER_ENTRY_FORMAT = "%s=%s";
 
   private static final String INVALID_URI = "Invalid URI: ";
+
+  /**
+   * User info: everything after {@code //} up to the last {@code @} before whitespace, since a
+   * malformed password can hold a {@code /} or {@code #}. A path with an {@code @} loses its host
+   * too, which costs detail, never a secret.
+   */
+  private static final Pattern USER_INFO = Pattern.compile("(?<=//)[^\\s\"'<>]*@");
+
+  /**
+   * The query or fragment of a URL a URI parse error quotes, to the end of the line, since a
+   * malformed one can contain spaces.
+   */
+  private static final Pattern PARSE_ERROR_QUERY =
+      Pattern.compile("(at index \\d+: \\S*?)([?#]).*");
+
+  /**
+   * A {@code ?} or {@code #} after other text, or one that starts a {@code key=value}, to the next
+   * whitespace or quote.
+   */
+  private static final Pattern QUERY_OR_FRAGMENT =
+      Pattern.compile("(?:(?<=[^\\s\"'<>])|(?=[?#][\\w.-]+=))([?#])[^\\s\"'<>]+");
+
+  /**
+   * {@code text} with the user info, query string and fragment of each URL in it left out, for an
+   * exception message that may quote a URL, such as a URI parse error.
+   */
+  public static String redactUrls(String text) {
+    if (text == null) {
+      return null;
+    }
+    var redacted = USER_INFO.matcher(text).replaceAll("");
+    redacted = PARSE_ERROR_QUERY.matcher(redacted).replaceAll("$1$2<redacted>");
+    return QUERY_OR_FRAGMENT.matcher(redacted).replaceAll("$1<redacted>");
+  }
 
   /**
    * The URI without its user info, query string or fragment, which can carry a password, an email
