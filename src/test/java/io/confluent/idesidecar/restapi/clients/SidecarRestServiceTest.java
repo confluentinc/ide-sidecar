@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
@@ -337,6 +338,30 @@ class SidecarRestServiceTest {
     assertTrue(clientGone.await(1, TimeUnit.SECONDS), "kept reading after the deadline");
   }
 
+  @Test
+  @Timeout(10)
+  void shouldEndTricklingHeadersAtTheDeadline() throws Exception {
+    try (var headers = new TricklingHeadersServer(Duration.ofSeconds(3))) {
+      var restService = new SidecarRestService("http://localhost:%d".formatted(headers.port()));
+      restService.configure(NO_BACKOFF);
+      var started = System.nanoTime();
+
+      var e = assertThrows(
+          SocketTimeoutException.class,
+          () -> SidecarRestService.withDeadline(
+              Instant.now().plusMillis(500),
+              restService::getSchemaTypes
+          )
+      );
+
+      var elapsed = Duration.ofNanos(System.nanoTime() - started);
+      assertTrue(elapsed.toMillis() < 1_500, "took " + elapsed);
+      assertTrue(e.getMessage().contains("deadline"), e.getMessage());
+      assertEquals(1, headers.requests());
+      assertTrue(headers.clientGone().await(1, TimeUnit.SECONDS), "kept reading the headers");
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {404, 429})
   @Timeout(10)
@@ -558,6 +583,65 @@ class SidecarRestServiceTest {
         Thread.currentThread().interrupt();
       }
     });
+  }
+
+  /**
+   * A server that answers each request with a status line, then sends one header byte every
+   * 100ms for {@code duration}, so no single read waits long but the headers never finish in time.
+   */
+  private static final class TricklingHeadersServer implements AutoCloseable {
+
+    private final ServerSocket socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    private final AtomicInteger requests = new AtomicInteger();
+    private final CountDownLatch clientGone = new CountDownLatch(1);
+    private final Thread acceptor;
+
+    TricklingHeadersServer(Duration duration) throws IOException {
+      acceptor = Thread.ofVirtual().start(() -> {
+        while (!socket.isClosed()) {
+          try (var client = socket.accept()) {
+            requests.incrementAndGet();
+            var out = client.getOutputStream();
+            out.write("HTTP/1.1 200 OK\r\nX-Slow: ".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            var end = System.nanoTime() + duration.toNanos();
+            while (System.nanoTime() < end) {
+              Thread.sleep(100);
+              out.write('a');
+              out.flush();
+            }
+            out.write(
+                "\r\nContent-Length: 8\r\n\r\n[\"AVRO\"]".getBytes(StandardCharsets.US_ASCII)
+            );
+            out.flush();
+          } catch (IOException e) {
+            // the client went away, or the server closed
+            clientGone.countDown();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+          }
+        }
+      });
+    }
+
+    int port() {
+      return socket.getLocalPort();
+    }
+
+    int requests() {
+      return requests.get();
+    }
+
+    CountDownLatch clientGone() {
+      return clientGone;
+    }
+
+    @Override
+    public void close() throws IOException {
+      socket.close();
+      acceptor.interrupt();
+    }
   }
 
   private SidecarRestService startService(Map<String, Object> config, Reply... scripted)

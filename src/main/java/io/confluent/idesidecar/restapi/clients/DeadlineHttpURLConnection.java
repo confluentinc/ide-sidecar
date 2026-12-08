@@ -3,13 +3,20 @@ package io.confluent.idesidecar.restapi.clients;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.ProtocolException;
 import java.net.SocketTimeoutException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * An {@link HttpURLConnection} whose response body stops being read once a deadline passes. A
@@ -19,11 +26,18 @@ import java.util.Map;
  * <p>The check runs on the reading thread, before each read. Closing the connection from another
  * thread doesn't work here: closing the JDK's response stream waits for the lock that a blocked
  * read holds.
+ *
+ * <p>The JDK reads the status line and headers inside one call, so a server that sends its headers
+ * a few bytes at a time would hold that call open the same way. That call runs on a virtual thread
+ * instead, and the caller waits for it only until the deadline, then interrupts it, which closes
+ * its socket whether it's still connecting, sending or reading.
  */
 final class DeadlineHttpURLConnection extends HttpURLConnection {
 
   private final HttpURLConnection delegate;
   private final Instant deadline;
+  private CompletableFuture<Integer> status;
+  private Thread statusReader;
 
   DeadlineHttpURLConnection(HttpURLConnection delegate, Instant deadline) {
     super(delegate.getURL());
@@ -42,6 +56,7 @@ final class DeadlineHttpURLConnection extends HttpURLConnection {
 
   @Override
   public InputStream getInputStream() throws IOException {
+    awaitResponseCode();
     return new DeadlineInputStream(delegate.getInputStream(), () -> deadlinePassed(url.getPath()));
   }
 
@@ -112,7 +127,62 @@ final class DeadlineHttpURLConnection extends HttpURLConnection {
 
   @Override
   public int getResponseCode() throws IOException {
-    return delegate.getResponseCode();
+    return awaitResponseCode();
+  }
+
+  /**
+   * The response's status, read once on a virtual thread and waited for until the deadline.
+   */
+  private int awaitResponseCode() throws IOException {
+    CompletableFuture<Integer> code;
+    synchronized (this) {
+      if (status == null) {
+        if (!Instant.now().isBefore(deadline)) {
+          throw deadlinePassed(url.getPath());
+        }
+        var reading = new CompletableFuture<Integer>();
+        status = reading;
+        statusReader = Thread.ofVirtual().name("schema-registry-response").start(() -> {
+          try {
+            reading.complete(delegate.getResponseCode());
+          } catch (Throwable e) {
+            reading.completeExceptionally(e);
+          }
+        });
+      }
+      code = status;
+    }
+    try {
+      var left = Duration.between(Instant.now(), deadline);
+      return code.get(Math.max(0, left.toNanos()), TimeUnit.NANOSECONDS);
+    } catch (TimeoutException | CancellationException e) {
+      abandonStatus();
+      throw deadlinePassed(url.getPath());
+    } catch (InterruptedException e) {
+      abandonStatus();
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException("Interrupted waiting for Schema Registry's response");
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof IOException io) {
+        throw io;
+      }
+      if (e.getCause() instanceof RuntimeException runtime) {
+        throw runtime;
+      }
+      if (e.getCause() instanceof Error error) {
+        throw error;
+      }
+      throw new IOException(e.getCause());
+    }
+  }
+
+  /**
+   * Stop reading the status: a virtual thread blocked connecting, sending or reading closes its
+   * socket when interrupted.
+   */
+  private synchronized void abandonStatus() {
+    status.cancel(false);
+    statusReader.interrupt();
   }
 
   @Override
