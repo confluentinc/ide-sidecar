@@ -13,6 +13,7 @@ import io.confluent.idesidecar.restapi.processors.Processor;
 import io.confluent.idesidecar.restapi.proxy.clusters.ClusterProxyContext;
 import io.confluent.idesidecar.restapi.util.RateLimitState;
 import io.confluent.idesidecar.restapi.util.TimeUtil;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.quarkus.logging.Log;
@@ -115,14 +116,14 @@ public class ClusterProxyRequestProcessor extends
     } catch (IOException e) {
       Log.errorf(
           e, "Schema Registry request %s for connection %s failed",
-          context.getRequestUri(), context.getConnectionId()
+          UriUtil.withoutQuery(context.getRequestUri()), context.getConnectionId()
       );
       return Future.failedFuture(new ProcessorFailedException(toFailure(context, e, deadline, timeout)));
     } catch (RestClientException e) {
       if (e instanceof RetryAfterException || e.getStatus() >= 500) {
         Log.errorf(
             e, "Schema Registry request %s for connection %s failed with %d",
-            context.getRequestUri(), context.getConnectionId(), e.getStatus()
+            UriUtil.withoutQuery(context.getRequestUri()), context.getConnectionId(), e.getStatus()
         );
       }
       context.setProxyResponseStatusCode(
