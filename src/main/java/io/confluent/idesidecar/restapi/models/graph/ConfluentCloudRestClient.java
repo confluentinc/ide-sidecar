@@ -6,6 +6,7 @@ import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.confluent.idesidecar.restapi.util.CCloudHttpRetryPolicy;
 import io.confluent.idesidecar.restapi.util.RateLimitState;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.quarkus.logging.Log;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.mutiny.Uni;
@@ -94,7 +95,7 @@ public abstract class ConfluentCloudRestClient extends ConfluentRestClient {
       int retryAfter = RateLimitState.parseRetryAfterHeader(response);
       Log.warnf(
           "Rate limited by %s (retry-after: %ds, X-RateLimit-Limit=%s, Remaining=%s, Reset=%s)",
-          url, retryAfter,
+          UriUtil.withoutQuery(url), retryAfter,
           response.getHeader(RateLimitState.HEADER_LIMIT),
           response.getHeader(RateLimitState.HEADER_REMAINING),
           response.getHeader(RateLimitState.HEADER_RESET)
