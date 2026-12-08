@@ -56,7 +56,11 @@ public class CCloudHttpSender {
               // budget for a permit isn't sent at all
               if (Instant.now().isAfter(sendBy)) {
                 var message = "Didn't send %s: its %s retry budget ran out while it waited for %s"
-                    .formatted(url, TimeUtil.humanReadableDuration(budget), "a rate-limit permit");
+                    .formatted(
+                        UriUtil.withoutQuery(url),
+                        TimeUtil.humanReadableDuration(budget),
+                        "a rate-limit permit"
+                    );
                 Log.error(message);
                 return Uni.createFrom().failure(new TimeoutException(message));
               }
@@ -81,7 +85,7 @@ public class CCloudHttpSender {
       int retryAfter = RateLimitState.parseRetryAfterHeader(response);
       Log.warnf(
           "Rate limited by %s (retry-after: %ds, X-RateLimit-Limit=%s, Remaining=%s, Reset=%s)",
-          url, retryAfter,
+          UriUtil.withoutQuery(url), retryAfter,
           response.getHeader(RateLimitState.HEADER_LIMIT),
           response.getHeader(RateLimitState.HEADER_REMAINING),
           response.getHeader(RateLimitState.HEADER_RESET));

@@ -182,7 +182,7 @@ public class CCloudHttpRetryPolicy {
     var lastFailure = cutOff != null ? cutOff : attempts.lastFailure.get();
     var message = "Ran out of the %s retry budget for %s (%d %s%s)".formatted(
         TimeUtil.humanReadableDuration(Duration.ofMillis(maxTotalMs)),
-        url,
+        UriUtil.withoutQuery(url),
         retries,
         retries == 1 ? "retry" : "retries",
         lastFailure == null ? "" : "; last failure: " + lastFailure.getMessage()
@@ -233,7 +233,7 @@ public class CCloudHttpRetryPolicy {
             if (wait.isEmpty()) {
               Log.errorf(
                   "Not retrying %s after %d retries (Retry-After: %ds): %s",
-                  url,
+                  UriUtil.withoutQuery(url),
                   retry,
                   tooManyRequests.getRetryAfterSeconds(),
                   retry >= maxRetries
@@ -242,7 +242,9 @@ public class CCloudHttpRetryPolicy {
               );
               return Uni.createFrom().failure(failure);
             }
-            Log.debugf("Retrying %s in %dms after a 429", url, wait.get().toMillis());
+            Log.debugf(
+                "Retrying %s in %dms after a 429", UriUtil.withoutQuery(url), wait.get().toMillis()
+            );
             return Uni.createFrom().item(retry).onItem().delayIt().by(wait.get());
           });
         });

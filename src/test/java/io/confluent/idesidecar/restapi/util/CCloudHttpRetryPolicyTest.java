@@ -168,6 +168,23 @@ class CCloudHttpRetryPolicyTest {
   }
 
   @Test
+  void applyRetryShouldLeaveTheQueryStringOutOfTheSpentBudget() {
+    shortenWaits();
+    var startedLongAgo = Instant.now().minusMillis(policy.maxTotalMs);
+
+    var thrown = assertThrows(
+        CompletionException.class,
+        () -> policy
+            .applyRetry(URL + "?page_token=abc", startedLongAgo, Uni.createFrom().item("unused"))
+            .await().atMost(Duration.ofSeconds(5))
+    );
+
+    assertEquals(
+        "Ran out of the 5s retry budget for " + URL + " (0 retries)", thrown.getCause().getMessage()
+    );
+  }
+
+  @Test
   void applyRetryShouldStopWhenTheOperationsBudgetIsSpent() {
     shortenWaits();
     var attempts = new AtomicInteger();
