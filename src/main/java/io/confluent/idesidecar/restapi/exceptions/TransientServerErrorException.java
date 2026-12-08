@@ -1,5 +1,6 @@
 package io.confluent.idesidecar.restapi.exceptions;
 
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.util.Objects;
 
@@ -29,7 +30,7 @@ public class TransientServerErrorException extends RuntimeException {
     super(
         "HTTP %d from %s%s".formatted(
             status,
-            url,
+            UriUtil.withoutQuery(url),
             retryAfterSeconds >= 0 ? " (retry-after: %ds)".formatted(retryAfterSeconds) : ""
         ),
         Objects.requireNonNull(error)
