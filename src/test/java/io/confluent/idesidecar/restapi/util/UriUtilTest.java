@@ -20,6 +20,22 @@ public class UriUtilTest {
   UriUtil uriUtil;
 
   @Test
+  void withoutQueryShouldKeepOnlyTheSchemeHostAndPath() {
+    var base = "https://api.confluent.cloud/org/v2/environments";
+
+    assertEquals(base, UriUtil.withoutQuery(base));
+    assertEquals(base, UriUtil.withoutQuery(base + "?page_token=abc&email=a@b.c"));
+    assertEquals(base, UriUtil.withoutQuery(base + "#section"));
+    assertEquals(base, UriUtil.withoutQuery(base + "?a=b#c?d"));
+    assertEquals(
+        "https://sr.example.com:8081/subjects",
+        UriUtil.withoutQuery("https://user:p@ss@sr.example.com:8081/subjects?x=y")
+    );
+    assertEquals("http://host:1/a@b", UriUtil.withoutQuery("http://host:1/a@b"));
+    assertEquals("/subjects/a/versions", UriUtil.withoutQuery("/subjects/a/versions?x=@"));
+  }
+
+  @Test
   void getFlattenedQueryParametersShouldFlattenedAndEscapedParameters() {
     var queryParameters = new MultivaluedHashMap<String, String>();
     queryParameters.put("email", List.of("dtx@confluent.io"));
