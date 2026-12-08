@@ -139,6 +139,7 @@ Notes:
 | `ccloud-lists-429-short` | Resource lists return 429 with `Retry-After: 5`, forever | #557 | Requests wait at least 5s after each 429, with no burst when you browse several environments, then an error once the retries run out. |
 | `ccloud-lists-429-long` | Resource lists return 429 with `Retry-After: 60`, forever | #557 | Fails at once, since 60s is more than a request's 40s budget. |
 | `ccloud-lists-429-then-ok` | 2 list requests get 429 with `Retry-After: 2`, then passthrough | #557 | The lists load after a short wait. |
+| `ccloud-lists-429-then-stall` | The environments list's first request gets 429 with `Retry-After: 25`, then every request answers after 45s | #557 | The retry starts 25-30s in and is cut off when the 40s budget ends: the environments fail at about 40s with "Ran out of the 40s retry budget for .../org/v2/environments (1 retry; last failure: localhost didn't respond within ...)", one ERROR and one "Gave up on" WARN at that moment, and nothing logged for that request afterwards. |
 | `ccloud-lists-502`, `-503`, `-504` | Resource lists return that status, forever | #558 | Retries with growing waits, then an error about 25-30s later. The connection stays connected. |
 | `ccloud-lists-503-then-ok` | 2 list requests get 503, then passthrough | #558 | The lists load after the retries. |
 | `ccloud-refresh-slow` | Token refresh answers after 30s | #560 | One refresh request in flight (`./fault.sh count oauth/token`), even while views refresh. Then the connection keeps working. |
