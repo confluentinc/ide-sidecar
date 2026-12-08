@@ -59,17 +59,21 @@ public class ProxyHttpClient<T extends ProxyContext> {
             // This covers cases where the request was not sent to the server, we failed to
             // get a response, or the exchange didn't finish within the timeout.
             throwable -> {
-              Log.errorf(
-                  throwable,
-                  "Proxied %s %s failed",
-                  context.getProxyRequestMethod(),
-                  UriUtil.withoutQuery(context.getProxyRequestAbsoluteUrl())
-              );
+              logFailure(context, throwable);
               return Future.failedFuture(
                   new ProcessorFailedException(toFailure(context, throwable, timeout))
               );
             }
         );
+  }
+
+  static void logFailure(ProxyContext context, Throwable throwable) {
+    Log.errorf(
+        throwable,
+        "Proxied %s %s failed",
+        context.getProxyRequestMethod(),
+        UriUtil.withoutQuery(context.getProxyRequestAbsoluteUrl())
+    );
   }
 
   /**
@@ -80,7 +84,7 @@ public class ProxyHttpClient<T extends ProxyContext> {
     var timedOut = ExceptionUtil.findTimeout(throwable);
     if (timedOut == null) {
       return context
-          .error("proxy_error", throwable.getMessage())
+          .error("proxy_error", UriUtil.redactUrls(throwable.getMessage()))
           .failf(
               Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(),
               "Something went wrong while proxying request"
@@ -88,7 +92,7 @@ public class ProxyHttpClient<T extends ProxyContext> {
     }
     var host = hostOf(context.getProxyRequestAbsoluteUrl());
     return context
-        .error("proxy_timeout", timedOut.getMessage())
+        .error("proxy_timeout", UriUtil.redactUrls(timedOut.getMessage()))
         .fail(
             Response.Status.GATEWAY_TIMEOUT.getStatusCode(),
             ExceptionUtil.isConnectTimeout(throwable)
