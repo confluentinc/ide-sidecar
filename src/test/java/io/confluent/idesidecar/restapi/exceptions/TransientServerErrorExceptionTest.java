@@ -21,4 +21,13 @@ class TransientServerErrorExceptionTest {
 
     assertEquals("HTTP 502 from " + URL, exception.getMessage());
   }
+
+  @Test
+  void messageShouldLeaveOutTheQueryString() {
+    var exception = new TransientServerErrorException(
+        URL + "?page_token=abc", 503, -1, new RuntimeException("503")
+    );
+
+    assertEquals("HTTP 503 from " + URL, exception.getMessage());
+  }
 }
