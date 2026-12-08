@@ -540,11 +540,11 @@ public class CCloudConnectionTest {
     List<LogRecord> logged;
     try (var logs = LogCapture.of(CCloudConnectionState.class)) {
       // kept connected, then expired: both branches log the failure
-      when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+      when(authContext.checkAuthenticationStatus(any())).thenReturn(Future.failedFuture(
           new NoStackTraceTimeoutException("timed out following /next?token=abc def")
       ));
       refreshStatus(connectionState);
-      when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+      when(authContext.checkAuthenticationStatus(any())).thenReturn(Future.failedFuture(
           new IllegalArgumentException("Illegal character in query: /next?token=abc def")
       ));
       refreshStatus(connectionState);
