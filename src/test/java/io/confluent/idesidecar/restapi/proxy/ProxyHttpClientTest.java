@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.confluent.idesidecar.restapi.exceptions.Failure;
 import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.netty.channel.ConnectTimeoutException;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
 import org.junit.jupiter.api.Test;
 
 // Quarkus, because the code under test logs through io.quarkus.logging.Log
@@ -146,13 +148,26 @@ class ProxyHttpClientTest {
   void toFailureShouldLeaveTheQueryStringOutOfAnUnparsableUrl() {
     var url = "http://localhost:8082/a b";
 
-    var failure = ProxyHttpClient.toFailure(
-        context(url + "?email=someone"),
-        new ConnectTimeoutException(CONNECT_TIMEOUT_MESSAGE),
-        TIMEOUT
-    );
+    Failure failure;
+    List<LogRecord> logged;
+    try (var logs = LogCapture.of(ProxyHttpClient.class)) {
+      failure = ProxyHttpClient.toFailure(
+          context(url + "?email=someone"),
+          new ConnectTimeoutException(CONNECT_TIMEOUT_MESSAGE),
+          TIMEOUT
+      );
+      logged = logs.records();
+    }
 
     assertEquals("Couldn't connect to " + url + " in time", failure.title());
+    // neither the log line nor the exception it carries names the query
+    assertFalse(logged.isEmpty());
+    for (var record : logged) {
+      assertFalse(LogCapture.message(record).contains("email="), LogCapture.message(record));
+      for (var cause = record.getThrown(); cause != null; cause = cause.getCause()) {
+        assertFalse(String.valueOf(cause.getMessage()).contains("email="), cause.getMessage());
+      }
+    }
   }
 
   @Test

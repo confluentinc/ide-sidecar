@@ -11,6 +11,7 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import jakarta.ws.rs.core.Response;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 
 /**
@@ -107,7 +108,11 @@ public class ProxyHttpClient<T extends ProxyContext> {
       var host = URI.create(url).getHost();
       return host != null ? host : UriUtil.withoutQuery(url);
     } catch (IllegalArgumentException e) {
-      Log.errorf(e, "Couldn't read the host of proxied URL %s", UriUtil.withoutQuery(url));
+      // not the exception itself: its message quotes the whole URL, query string included
+      var reason = e.getCause() instanceof URISyntaxException syntax
+          ? "%s at index %d".formatted(syntax.getReason(), syntax.getIndex())
+          : "not a URI";
+      Log.errorf("Couldn't read the host of proxied URL %s: %s", UriUtil.withoutQuery(url), reason);
       return UriUtil.withoutQuery(url);
     }
   }
