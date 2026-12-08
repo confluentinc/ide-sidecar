@@ -2,6 +2,7 @@ package io.confluent.idesidecar.restapi.connections;
 
 import static io.confluent.idesidecar.restapi.connections.CCloudConnectionState.INITIAL_STATUS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -17,6 +18,8 @@ import io.confluent.idesidecar.restapi.models.ConnectionSpec;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
 import io.confluent.idesidecar.restapi.models.ConnectionStatus;
 import io.confluent.idesidecar.restapi.models.ConnectionStatus.ConnectedState;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
+import io.confluent.idesidecar.restapi.util.RedactUrlsLogFilter;
 import io.netty.channel.ConnectTimeoutException;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Future;
@@ -24,8 +27,10 @@ import io.vertx.core.impl.NoStackTraceTimeoutException;
 import io.vertx.junit5.VertxTestContext;
 import java.net.ConnectException;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.LogRecord;
 import org.junit.jupiter.api.Test;
 
 @QuarkusTest
@@ -364,6 +369,37 @@ public class CCloudConnectionTest {
     var status = refreshStatus(connectionState);
 
     assertEquals(ConnectedState.EXPIRED, status.ccloud().state());
+  }
+
+  @Test
+  void refreshStatusShouldLeaveAQuotedQueryOutOfItsLogs() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+
+    List<LogRecord> logged;
+    try (var logs = LogCapture.of(CCloudConnectionState.class)) {
+      // kept connected, then expired: both branches log the failure
+      when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+          new NoStackTraceTimeoutException("timed out following /next?token=abc def")
+      ));
+      refreshStatus(connectionState);
+      when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+          new IllegalArgumentException("Illegal character in query: /next?token=abc def")
+      ));
+      refreshStatus(connectionState);
+      logged = logs.records();
+    }
+    // as the log handlers do
+    logged.forEach(new RedactUrlsLogFilter()::isLoggable);
+
+    assertEquals(2, logged.size());
+    for (var record : logged) {
+      assertFalse(LogCapture.message(record).contains("token="), LogCapture.message(record));
+      for (var cause = record.getThrown(); cause != null; cause = cause.getCause()) {
+        assertFalse(cause.toString().contains("token="), cause.toString());
+      }
+    }
   }
 
   @Test
