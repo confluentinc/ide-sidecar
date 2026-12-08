@@ -1,5 +1,6 @@
 package io.confluent.idesidecar.restapi.exceptions;
 
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
@@ -13,8 +14,8 @@ public class TooManyRequestsException extends RuntimeException {
   private final int retryAfterSeconds;
 
   public TooManyRequestsException(String url, int retryAfterSeconds) {
-    super("Too Many Requests (HTTP 429) from %s (retry-after: %ds)".formatted(
-        url, retryAfterSeconds
+    super("Too Many Requests (HTTP 429) from %s%s".formatted(
+        UriUtil.withoutQuery(url), retryAfterSeconds >= 0 ? " (retry-after: %ds)".formatted(retryAfterSeconds) : ""
     ));
     this.retryAfterSeconds = retryAfterSeconds;
   }
