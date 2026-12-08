@@ -254,11 +254,13 @@ class RecordDeserializerSchemaFetchBoundsTest {
     timedOut.countDown();
 
     var deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
-    while (!loggedAtErrorContaining("/schemas/types") && System.nanoTime() < deadline) {
+    // other tests' status checks also give up on /schemas/types, so match this one's reason
+    var gaveUp = "The deadline for Schema Registry request /schemas/types has passed";
+    while (!loggedAtErrorContaining(gaveUp) && System.nanoTime() < deadline) {
       Thread.sleep(20);
     }
     Thread.sleep(200);
-    assertEquals(1, errorsContaining("/schemas/types").size());
+    assertEquals(1, errorsContaining(gaveUp).size());
   }
 
   @Test
