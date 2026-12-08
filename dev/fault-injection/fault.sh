@@ -28,6 +28,9 @@ usage: fault.sh <command> [args]
   log [filter]       show recent requests: time, method, URL, status, ms, scenario
   count [filter]     count recent requests by method and path, with first and last times
   clear              empty the request journal
+  trickle-headers [seconds]
+                     run a stand-in Schema Registry on :${TRICKLE_PORT:-26642} that sends each
+                     response's headers a byte at a time for [seconds] (default 60); Ctrl-C stops it
 EOF
 }
 
@@ -256,6 +259,7 @@ main() {
     log) need jq && cmd_log "$@" ;;
     count) need jq && cmd_count "$@" ;;
     clear) cmd_clear ;;
+    trickle-headers) need java && exec java "${HERE}/TrickleHeaders.java" "${TRICKLE_PORT:-26642}" "${1:-60}" ;;
     help | -h | --help) usage ;;
     *) need jq && cmd_apply "${cmd}" "$@" ;;
   esac
