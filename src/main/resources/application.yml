@@ -284,6 +284,11 @@ quarkus:
       enabled: false
   log:
     min-level: INFO
+    # leaves the user info, query string and fragment of any URL out of each line
+    console:
+      filter: redact-urls
+    file:
+      filter: redact-urls
     category:
       "org.apache.kafka.clients":
         level: ERROR
