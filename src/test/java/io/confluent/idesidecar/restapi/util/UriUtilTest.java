@@ -34,7 +34,8 @@ public class UriUtilTest {
         "GET https://user:p@ss@host:8443/a/b#frag", "GET https://host:8443/a/b#<redacted>"
     );
     assertRedacted("https://key:se/cret@host:8081/x", "https://host:8081/x");
-    assertRedacted("https://key:p#ss@host/x", "https://host/x");
+    // a raw # isn't allowed in a password, so it ends the user info as in a fragment
+    assertRedacted("https://key:p#ss@host/x", "https://key:p#<redacted>");
     assertRedacted("http://[::1]?token=abc", "http://[::1]?<redacted>");
     assertRedacted("x~?token=abc and more", "x~?<redacted> and more");
     assertRedacted("f(a)?token=abc", "f(a)?<redacted>");
@@ -47,6 +48,10 @@ public class UriUtilTest {
     assertRedacted(
         "https://registry.example/subjects?email=alice@example.com&token=secret",
         "https://registry.example/subjects?<redacted>"
+    );
+    assertRedacted(
+        "https://registry.example/subjects#email=alice@example.com&token=secret",
+        "https://registry.example/subjects#<redacted>"
     );
     // user info runs to the last @, so a path with one loses its host too
     assertRedacted("http://host:1/a@b", "http://b");
