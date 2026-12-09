@@ -76,6 +76,13 @@ public class SidecarRestService extends RestService {
   }
 
   /**
+   * The deadline {@link #withDeadline} set on this thread, if any.
+   */
+  public static Optional<Instant> currentDeadline() {
+    return Optional.ofNullable(DEADLINE.get());
+  }
+
+  /**
    * Run {@code call} on this thread so that no request it makes, and no wait between its retries,
    * runs past {@code deadline}.
    */
