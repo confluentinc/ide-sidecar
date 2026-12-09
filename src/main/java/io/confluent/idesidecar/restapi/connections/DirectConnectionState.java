@@ -45,7 +45,10 @@ import org.eclipse.microprofile.config.ConfigProvider;
  */
 public class DirectConnectionState extends ConnectionState {
 
-  static final Duration TIMEOUT = Duration.ofSeconds(
+  /**
+   * How long a check of this connection's Kafka or Schema Registry may take.
+   */
+  public static final Duration TIMEOUT = Duration.ofSeconds(
       ConfigProvider
           .getConfig()
           .getOptionalValue("ide-sidecar.connections.direct.timeout-seconds", Long.class)
