@@ -20,6 +20,78 @@ public class UriUtilTest {
   UriUtil uriUtil;
 
   @Test
+  void redactUrlsShouldLeaveTheQueryUserInfoAndFragmentOutOfEachUrl() {
+    // a URI parse error quotes the input whole, where a malformed query can contain spaces
+    assertRedacted(
+        "Illegal character in query at index 15: /next?token=abc def",
+        "Illegal character in query at index 15: /next?<redacted>"
+    );
+    assertRedacted(
+        "Illegal character in query at index 0: ?token=abc def",
+        "Illegal character in query at index 0: ?<redacted>"
+    );
+    assertRedacted(
+        "GET https://user:p@ss@host:8443/a/b#frag", "GET https://host:8443/a/b#<redacted>"
+    );
+    assertRedacted("https://key:se/cret@host:8081/x", "https://host:8081/x");
+    // a raw # isn't allowed in a password, so it ends the user info as in a fragment
+    assertRedacted("https://key:p#ss@host/x", "https://key:p#<redacted>");
+    assertRedacted("http://[::1]?token=abc", "http://[::1]?<redacted>");
+    assertRedacted("x~?token=abc and more", "x~?<redacted> and more");
+    assertRedacted("f(a)?token=abc", "f(a)?<redacted>");
+    assertRedacted("body \"?code=abc\" rejected", "body \"?<redacted>\" rejected");
+    assertRedacted(
+        "HTTP Request to /x?y=1 failed, error id: abc",
+        "HTTP Request to /x?<redacted> failed, error id: abc"
+    );
+    // an @ in the query isn't user info, so the query is still redacted
+    assertRedacted(
+        "https://registry.example/subjects?email=alice@example.com&token=secret",
+        "https://registry.example/subjects?<redacted>"
+    );
+    assertRedacted(
+        "https://registry.example/subjects#email=alice@example.com&token=secret",
+        "https://registry.example/subjects#<redacted>"
+    );
+    // an apostrophe is valid in user info, a query and a fragment
+    assertRedacted(
+        "https://alice:pa'ss@registry.example/subjects", "https://registry.example/subjects"
+    );
+    assertRedacted(
+        "GET /subjects?filter=O'Reilly&token=secret failed", "GET /subjects?<redacted> failed"
+    );
+    assertRedacted("https://h/p#a'b&token=secret", "https://h/p#<redacted>");
+    // user info runs to the last @, so a path with one loses its host too
+    assertRedacted("http://host:1/a@b", "http://b");
+    assertRedacted("connection reset", "connection reset");
+    assertRedacted("Is it up? Not yet", "Is it up? Not yet");
+    assertRedacted("attempt #2 failed", "attempt #2 failed");
+    assertEquals(null, UriUtil.redactUrls(null));
+  }
+
+  private static void assertRedacted(String text, String expected) {
+    assertEquals(expected, UriUtil.redactUrls(text));
+    // so a second log handler leaves it alone
+    assertEquals(expected, UriUtil.redactUrls(expected));
+  }
+
+  @Test
+  void withoutQueryShouldKeepOnlyTheSchemeHostAndPath() {
+    var base = "https://api.confluent.cloud/org/v2/environments";
+
+    assertEquals(base, UriUtil.withoutQuery(base));
+    assertEquals(base, UriUtil.withoutQuery(base + "?page_token=abc&email=a@b.c"));
+    assertEquals(base, UriUtil.withoutQuery(base + "#section"));
+    assertEquals(base, UriUtil.withoutQuery(base + "?a=b#c?d"));
+    assertEquals(
+        "https://sr.example.com:8081/subjects",
+        UriUtil.withoutQuery("https://user:p@ss@sr.example.com:8081/subjects?x=y")
+    );
+    assertEquals("http://host:1/a@b", UriUtil.withoutQuery("http://host:1/a@b"));
+    assertEquals("/subjects/a/versions", UriUtil.withoutQuery("/subjects/a/versions?x=@"));
+  }
+
+  @Test
   void getFlattenedQueryParametersShouldFlattenedAndEscapedParameters() {
     var queryParameters = new MultivaluedHashMap<String, String>();
     queryParameters.put("email", List.of("dtx@confluent.io"));
