@@ -7,6 +7,7 @@ import io.vertx.ext.web.client.HttpResponse;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -232,6 +233,8 @@ public class CCloudApiRateLimiter {
     private final AtomicReference<RateLimitState> latestState = new AtomicReference<>(null);
     private final AtomicInteger inflight = new AtomicInteger(0);
     private final AtomicLong lastAdmitNanos = new AtomicLong(0);
+    // reservations whose waiters gave up, each mapped to the slot before it
+    private final Map<Long, Long> cancelled = new ConcurrentHashMap<>();
     private final AtomicBoolean wasExhausted = new AtomicBoolean(false);
 
     Bucket(String key, int defaultPermitsPerSecond) {
@@ -265,10 +268,33 @@ public class CCloudApiRateLimiter {
           var reserved = target;
           return Uni.createFrom().voidItem()
               .onItem().delayIt().by(Duration.ofMillis(waitMs))
-              // a waiter that gives up hands its slot back, unless another has queued behind it
-              .onCancellation().invoke(() -> lastAdmitNanos.compareAndSet(reserved, lastAdmit));
+              .onCancellation().invoke(() -> release(reserved, lastAdmit));
         }
       }
+    }
+
+    /**
+     * Hand back the slot reserved at {@code reserved} by a waiter that gave up. Slots at the end
+     * of the line go back whatever order their waiters gave up in; a slot with a live waiter
+     * behind it stays taken until that waiter gives up too. Synchronized so two releasers can't
+     * both unwind through one cancelled slot: one that a new waiter has since reserved again
+     * would be handed out twice.
+     */
+    private synchronized void release(long reserved, long before) {
+      cancelled.put(reserved, before);
+      while (true) {
+        long last = lastAdmitNanos.get();
+        var previous = cancelled.get(last);
+        if (previous == null) {
+          break;
+        }
+        if (lastAdmitNanos.compareAndSet(last, previous)) {
+          cancelled.remove(last);
+        }
+      }
+      // a slot already past can't hold anyone up
+      long now = System.nanoTime();
+      cancelled.keySet().removeIf(slot -> slot - now < 0);
     }
 
     void recordResponse(HttpResponse<?> response) {
