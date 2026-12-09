@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock;
@@ -67,6 +68,9 @@ public class CCloudOAuthContext implements AuthContext {
   private final String codeVerifier;
   private final String oauthState;
   private final AtomicReference<Tokens> tokens = new AtomicReference<>(new Tokens());
+
+  // session checks in a row that CCloud rejected; signing in starts a new run
+  private final AtomicInteger rejectedChecks = new AtomicInteger();
   private final UriUtil uriUtil = new UriUtil();
   private final WebClientFactory webClientFactory;
   private final CCloudHttpSender httpSender;
@@ -145,11 +149,36 @@ public class CCloudOAuthContext implements AuthContext {
           .map(result -> {
             try {
               var response = OBJECT_MAPPER.readValue(result.bodyAsString(), CheckJwtResponse.class);
-              if (response.error() != null && !response.error().isNull()) {
-                Log.errorf("Error in CCloud response while verifying the auth status "
-                    + "of this connection: %s", response.error());
+              if (response.error() == null) {
+                throw new CCloudAuthenticationFailedException(
+                    "Confluent Cloud's response when verifying the authentication status of this "
+                        + "connection had no error field."
+                );
+              }
+              // an answer about a token a sign-in or refresh has since replaced says nothing about
+              // the run
+              var tokenReplaced = tokens.get().controlPlaneToken != controlPlaneToken;
+              if (!response.error().isNull()) {
+                // an expired session is checked every few seconds until it's refreshed or signed
+                // out, so only the first rejection in a run is an ERROR
+                var message = "Error in CCloud response while verifying the auth status "
+                    + "of this connection: %s";
+                if (!tokenReplaced && rejectedChecks.getAndIncrement() == 0) {
+                  Log.errorf(message, response.error());
+                } else {
+                  Log.debugf(message, response.error());
+                }
                 // depending on what kinds of errors we get from CCloud, we might want to
                 // throw a different exception here (e.g. 429 Too Many Requests)
+              } else if (!tokenReplaced) {
+                var rejected = rejectedChecks.getAndSet(0);
+                if (rejected > 0) {
+                  Log.infof(
+                      "Confluent Cloud accepted this connection's session again after %d rejected "
+                          + "checks",
+                      rejected
+                  );
+                }
               }
               // If the response does not return any error, we can assume that we are successfully
               // authenticated with the CCloud API.
@@ -237,6 +266,7 @@ public class CCloudOAuthContext implements AuthContext {
     writeLock.lock();
     try {
       tokens.updateAndGet(oldTokens -> new Tokens());
+      rejectedChecks.set(0);
     } finally {
       writeLock.unlock();
     }
@@ -289,6 +319,8 @@ public class CCloudOAuthContext implements AuthContext {
           .compose(response -> this.processTokenExchangeResponse(response, ccloudOrganizationId))
           .map(CCloudOAuthContext.class::cast)
           .onSuccess(result -> {
+            // a new session starts a new run of rejected checks
+            rejectedChecks.set(0);
             // Reset any existing errors
             tokens.updateAndGet(oldTokens ->
                 oldTokens.withErrors(
