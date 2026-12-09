@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.smallrye.mutiny.TimeoutException;
 import io.smallrye.mutiny.Uni;
+import io.smallrye.mutiny.subscription.Cancellable;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.ext.web.client.HttpResponse;
 import java.time.Duration;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class CCloudApiRateLimiterTest {
@@ -434,6 +436,26 @@ class CCloudApiRateLimiterTest {
     assertEquals("ok", result);
     assertEquals(2, attempts.get());
     assertEquals(0, limiter.bucketCount());
+  }
+
+  @Test
+  void cancelledWaitersShouldFreeTheirSlotsInWhateverOrderTheyCancel() {
+    // arrange: one permit every 500ms, the current slot taken, then three waiters behind it
+    var limiter = new CCloudApiRateLimiter(true, 2);
+    limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(1));
+    var waiters = IntStream.range(0, 3)
+        .mapToObj(i -> limiter.acquire(URL_A).subscribe().with(ignored -> {
+        }))
+        .toList();
+
+    // act: they give up in the order they queued, as budgets running out do
+    waiters.forEach(Cancellable::cancel);
+    var started = System.nanoTime();
+    limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(5));
+
+    // assert: the next request gets the slot after the taken one, not one past the cancelled
+    var waitedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
+    assertTrue(waitedMs < 1_000, "waited " + waitedMs + "ms");
   }
 
   @Test
