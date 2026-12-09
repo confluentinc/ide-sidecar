@@ -185,7 +185,7 @@ public class CCloudHttpRetryPolicy {
         UriUtil.withoutQuery(url),
         retries,
         retries == 1 ? "retry" : "retries",
-        lastFailure == null ? "" : "; last failure: " + lastFailure.getMessage()
+        lastFailure == null ? "" : "; last failure: " + UriUtil.redactUrls(lastFailure.getMessage())
     );
     // the deadline's cut-off and the hard stop can both fire at about the same time
     if (attempts.reported.compareAndSet(false, true)) {
