@@ -3,10 +3,12 @@ package io.confluent.idesidecar.restapi.resources;
 import static io.restassured.RestAssured.given;
 
 import com.github.tomakehurst.wiremock.client.WireMock;
+import io.confluent.idesidecar.restapi.exceptions.Failure;
 import io.quarkiverse.wiremock.devservice.ConnectWireMock;
 import io.quarkus.test.junit.QuarkusTest;
 import java.io.IOException;
 import java.util.Objects;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,5 +82,19 @@ public class LoginRealmResourceTest {
         .extract().body().asString();
 
     Assertions.assertEquals(expectedResponseBody, actualResponseBody);
+  }
+
+  @Test
+  void aTimeoutShouldLeaveAQuotedQueryOutOfItsResponse() {
+    var timeout = new TimeoutException(
+        "timed out following https://login.confluent.io/realm?email=someone@example.com"
+    );
+
+    var response = LoginRealmResource.timedOut(timeout);
+
+    var failure = (Failure) response.getEntity();
+    Assertions.assertEquals(504, response.getStatus());
+    var detail = failure.errors().getFirst().detail();
+    Assertions.assertFalse(detail.contains("email="), detail);
   }
 }
