@@ -1,6 +1,7 @@
 package io.confluent.idesidecar.restapi.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -101,6 +102,27 @@ class CCloudHttpRetryPolicyTest {
         spent.getMessage()
     );
     assertEquals(cutOff, spent.getCause());
+  }
+
+  @Test
+  void theSpentBudgetShouldNotQuoteTheLastFailuresQueryString() {
+    policy.maxTotalMs = 200;
+    var cutOff = new TimeoutException(
+        "GET " + URL + "?page_token=secret didn't respond within 0.2s"
+    );
+
+    var thrown = assertThrows(
+        CompletionException.class,
+        () -> policy
+            .applyRetry(URL, null, deadline -> Uni.createFrom().item(0)
+                .onItem().delayIt().by(Duration.between(Instant.now(), deadline).plusMillis(5))
+                .onItem().failWith(() -> cutOff))
+            .await().atMost(Duration.ofSeconds(5))
+    );
+
+    var spent = thrown.getCause().getMessage();
+    assertFalse(spent.contains("secret"), spent);
+    assertTrue(spent.contains("last failure: GET " + URL + "?<redacted> didn't respond"), spent);
   }
 
   @Test
