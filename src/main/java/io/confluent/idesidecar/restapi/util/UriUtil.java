@@ -25,11 +25,12 @@ public class UriUtil {
   private static final String INVALID_URI = "Invalid URI: ";
 
   /**
-   * User info: everything after {@code //} up to the last {@code @} before whitespace, since a
-   * malformed password can hold a {@code /} or {@code #}. A path with an {@code @} loses its host
-   * too, which costs detail, never a secret.
+   * User info: everything after {@code //} up to the last {@code @} before whitespace or a query,
+   * since a malformed password can hold a {@code /} or {@code #}, but an {@code @} in a query (an
+   * email address) isn't user info. A path with an {@code @} loses its host too, which costs
+   * detail, never a secret.
    */
-  private static final Pattern USER_INFO = Pattern.compile("(?<=//)[^\\s\"'<>]*@");
+  private static final Pattern USER_INFO = Pattern.compile("(?<=//)[^\\s\"'<>?]*@");
 
   /**
    * The query or fragment of a URL a URI parse error quotes, to the end of the line, since a
