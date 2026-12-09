@@ -43,6 +43,11 @@ public class UriUtilTest {
         "HTTP Request to /x?y=1 failed, error id: abc",
         "HTTP Request to /x?<redacted> failed, error id: abc"
     );
+    // an @ in the query isn't user info, so the query is still redacted
+    assertRedacted(
+        "https://registry.example/subjects?email=alice@example.com&token=secret",
+        "https://registry.example/subjects?<redacted>"
+    );
     // user info runs to the last @, so a path with one loses its host too
     assertRedacted("http://host:1/a@b", "http://b");
     assertRedacted("connection reset", "connection reset");
