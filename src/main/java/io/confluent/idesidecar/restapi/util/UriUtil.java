@@ -31,7 +31,7 @@ public class UriUtil {
    * valid, so the part of the password before it shows. A path with an {@code @} loses its host
    * too, which costs detail, never a secret.
    */
-  private static final Pattern USER_INFO = Pattern.compile("(?<=//)[^\\s\"'<>?#]*@");
+  private static final Pattern USER_INFO = Pattern.compile("(?<=//)[^\\s\"<>?#]*@");
 
   /**
    * The query or fragment of a URL a URI parse error quotes, to the end of the line, since a
@@ -42,10 +42,11 @@ public class UriUtil {
 
   /**
    * A {@code ?} or {@code #} after other text, or one that starts a {@code key=value}, to the next
-   * whitespace or quote.
+   * whitespace, double quote or angle bracket. An apostrophe is valid in a URL, so it doesn't end
+   * one.
    */
   private static final Pattern QUERY_OR_FRAGMENT =
-      Pattern.compile("(?:(?<=[^\\s\"'<>])|(?=[?#][\\w.-]+=))([?#])[^\\s\"'<>]+");
+      Pattern.compile("(?:(?<=[^\\s\"<>])|(?=[?#][\\w.-]+=))([?#])[^\\s\"<>]+");
 
   /**
    * {@code text} with the user info, query string and fragment of each URL in it left out, for an
