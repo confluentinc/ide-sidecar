@@ -53,6 +53,14 @@ public class UriUtilTest {
         "https://registry.example/subjects#email=alice@example.com&token=secret",
         "https://registry.example/subjects#<redacted>"
     );
+    // an apostrophe is valid in user info, a query and a fragment
+    assertRedacted(
+        "https://alice:pa'ss@registry.example/subjects", "https://registry.example/subjects"
+    );
+    assertRedacted(
+        "GET /subjects?filter=O'Reilly&token=secret failed", "GET /subjects?<redacted> failed"
+    );
+    assertRedacted("https://h/p#a'b&token=secret", "https://h/p#<redacted>");
     // user info runs to the last @, so a path with one loses its host too
     assertRedacted("http://host:1/a@b", "http://b");
     assertRedacted("connection reset", "connection reset");
