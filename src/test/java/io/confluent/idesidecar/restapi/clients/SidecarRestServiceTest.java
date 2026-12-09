@@ -7,7 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.sun.net.httpserver.HttpServer;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
+import io.confluent.idesidecar.restapi.util.RedactUrlsLogFilter;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.schemaregistry.client.security.bearerauth.BearerAuthCredentialProvider;
 import java.io.IOException;
@@ -183,6 +186,37 @@ class SidecarRestServiceTest {
         giveUp.getLevel().intValue() >= Level.SEVERE.intValue(), "logged at " + giveUp.getLevel()
     );
     assertInstanceOf(RestClientException.class, giveUp.getThrown());
+  }
+
+  @Test
+  void shouldLogAGiveUpWithoutItsQueryStringOnceFiltered() throws Exception {
+    var restService = startService(NO_BACKOFF, new Reply(429, "30"));
+
+    List<LogRecord> logged;
+    try (var logs = LogCapture.of(SidecarRestService.class)) {
+      assertThrows(
+          RetryAfterException.class,
+          () -> SidecarRestService.withDeadline(
+              Instant.now().plusSeconds(5),
+              () -> restService.httpRequest(
+                  "/subjects?token=secret", "GET", null, Map.of(),
+                  new TypeReference<List<String>>() {
+                  }
+              )
+          )
+      );
+      logged = logs.records();
+    }
+    // as the log handlers do
+    logged.forEach(new RedactUrlsLogFilter()::isLoggable);
+
+    assertFalse(logged.isEmpty());
+    for (var record : logged) {
+      assertFalse(LogCapture.message(record).contains("token="), LogCapture.message(record));
+      for (var cause = record.getThrown(); cause != null; cause = cause.getCause()) {
+        assertFalse(cause.toString().contains("token="), cause.toString());
+      }
+    }
   }
 
   @Test
