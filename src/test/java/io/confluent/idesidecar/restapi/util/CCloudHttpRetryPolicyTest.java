@@ -68,14 +68,28 @@ class CCloudHttpRetryPolicyTest {
   }
 
   @Test
-  void theBudgetMustOutlastOnePermit() {
-    // no retry could ever start, since each needs one permit's time before the deadline
-    policy.maxTotalMs = 250;
+  void theBudgetMustOutlastOnePermitAndTheFirstBackoff() {
+    // a retry waits at least the 1s backoff and needs a 250ms permit before the deadline
+    policy.maxTotalMs = 1_000;
 
     var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
 
-    assertTrue(thrown.getMessage().contains("max-total-ms must be more than"), thrown.getMessage());
+    assertEquals(
+        "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be more than"
+            + " initial-backoff-ms plus one permit's time (1000 / default-permits-per-second),"
+            + " 1250ms, but is 1000",
+        thrown.getMessage()
+    );
   }
+
+  @Test
+  void theBudgetNeedNotOutlastABackoffWhenRetriesAreOff() {
+    policy.maxRetries = 0;
+    policy.maxTotalMs = 200;
+
+    policy.checkSettings();
+  }
+
 
   @Test
   void theInitialBackoffMustBePositive() {
