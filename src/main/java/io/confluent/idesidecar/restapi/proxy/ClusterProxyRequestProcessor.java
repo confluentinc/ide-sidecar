@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 /**
  * Generic processor that ships the request to the target server and updates the context with the
@@ -114,14 +115,19 @@ public class ClusterProxyRequestProcessor extends
           HttpHeaders.headers().add("Content-Type", "application/json")
       );
     } catch (IOException e) {
-      Log.errorf(
+      // at DEBUG when SidecarRestService already logged giving up on it at ERROR
+      Log.logf(
+          SidecarRestService.loggedGivingUp(e) ? Logger.Level.DEBUG : Logger.Level.ERROR,
           e, "Schema Registry request %s for connection %s failed",
           UriUtil.withoutQuery(context.getRequestUri()), context.getConnectionId()
       );
-      return Future.failedFuture(new ProcessorFailedException(toFailure(context, e, deadline, timeout)));
+      return Future.failedFuture(
+          new ProcessorFailedException(toFailure(context, e, deadline, timeout))
+      );
     } catch (RestClientException e) {
       if (e instanceof RetryAfterException || e.getStatus() >= 500) {
-        Log.errorf(
+        Log.logf(
+            SidecarRestService.loggedGivingUp(e) ? Logger.Level.DEBUG : Logger.Level.ERROR,
             e, "Schema Registry request %s for connection %s failed with %d",
             UriUtil.withoutQuery(context.getRequestUri()), context.getConnectionId(), e.getStatus()
         );

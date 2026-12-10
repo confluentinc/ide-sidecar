@@ -237,9 +237,7 @@ public class DirectConnectionState extends ConnectionState {
       );
     }, error -> {
       var cause = unwrap(error);
-      Log.error(
-          "Failed to connect to Schema Registry: %s".formatted(cause.getMessage()), cause
-      );
+      logSchemaRegistryStatusFailure(error);
       var message = schemaRegistryErrorMessage(cause, spec.schemaRegistryConfig().uri());
       // The connection failed, so successfully return the failed state
       return Future.succeededFuture(
@@ -254,6 +252,20 @@ public class DirectConnectionState extends ConnectionState {
       // There is no Schema Registry configuration, so return no status for SR
       return Future.succeededFuture(null);
     });
+  }
+
+  /**
+   * Log a failed Schema Registry status check, at DEBUG if {@link SidecarRestService} already
+   * logged giving up on it at ERROR.
+   */
+  static void logSchemaRegistryStatusFailure(Throwable error) {
+    var cause = unwrap(error);
+    var message = "Failed to connect to Schema Registry: %s".formatted(cause.getMessage());
+    if (SidecarRestService.loggedGivingUp(error)) {
+      Log.debug(message, cause);
+    } else {
+      Log.error(message, cause);
+    }
   }
 
   /**
