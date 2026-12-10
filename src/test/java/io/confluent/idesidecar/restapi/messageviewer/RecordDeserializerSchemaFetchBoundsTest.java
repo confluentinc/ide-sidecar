@@ -117,7 +117,24 @@ class RecordDeserializerSchemaFetchBoundsTest {
       // 1 attempt x 4 sends (1 + the client's 3 retries), with no sidecar retries on top
       assertEquals(CLIENT_SENDS_PER_FETCH, requests.get());
       assertTrue(result.errorMessage().contains("gave up: "), result.errorMessage());
-      assertLoggedAtErrorContaining("gave up: ");
+      assertLoggedAtErrorContaining("Giving up on Schema Registry request");
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void shouldNotLogAFetchTheClientGaveUpOnAtErrorAgain() throws Exception {
+    var server = alwaysTooManyRequests(new AtomicInteger());
+    var deserializer = new RecordDeserializer(GENEROUS_TIMEOUT_MS, schemaErrors);
+
+    try {
+      var client = clientWithoutRetryWaits(server.getAddress().getPort());
+
+      deserializer.deserialize(RECORD_WITH_SCHEMA_ID, client, context, false);
+
+      // the Schema Registry client already logged giving up at ERROR
+      assertEquals(List.of(), errorsFrom(RecordDeserializer.class));
     } finally {
       server.stop(0);
     }
@@ -179,7 +196,7 @@ class RecordDeserializerSchemaFetchBoundsTest {
           result.errorMessage()
       );
       assertFalse(result.errorMessage().contains("gave up"), result.errorMessage());
-      assertLoggedAtErrorContaining("asked to retry after 15s");
+      assertLoggedAtErrorContaining("Giving up on Schema Registry request");
     } finally {
       server.stop(0);
     }
@@ -468,6 +485,14 @@ class RecordDeserializerSchemaFetchBoundsTest {
         .filter(r -> r.getLevel().intValue() >= Level.SEVERE.intValue())
         .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
         .filter(message -> message != null && message.contains(text))
+        .toList();
+  }
+
+  private List<String> errorsFrom(Class<?> type) {
+    return logRecords.stream()
+        .filter(r -> r.getLevel().intValue() >= Level.SEVERE.intValue())
+        .filter(r -> type.getName().equals(r.getLoggerName()))
+        .map(r -> r instanceof ExtLogRecord ext ? ext.getFormattedMessage() : r.getMessage())
         .toList();
   }
 

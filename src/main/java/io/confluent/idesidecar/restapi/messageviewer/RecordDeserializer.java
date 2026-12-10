@@ -69,6 +69,7 @@ import io.smallrye.mutiny.infrastructure.Infrastructure;
 import io.soabase.recordbuilder.core.RecordBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import static io.confluent.kafka.serializers.schema.id.SchemaId.KEY_SCHEMA_ID_HEADER;
 import static io.confluent.kafka.serializers.schema.id.SchemaId.MAGIC_BYTE_V0;
@@ -552,7 +553,9 @@ public class RecordDeserializer {
     var detail = Stream.of(reason, e.getMessage())
         .filter(Objects::nonNull)
         .collect(Collectors.joining(": "));
-    Log.errorf(
+    // at DEBUG when the Schema Registry client already logged giving up on it at ERROR
+    Log.logf(
+        SidecarRestService.loggedGivingUp(e) ? Logger.Level.DEBUG : Logger.Level.ERROR,
         e,
         "Schema fetch for ID=%s GUID=%s failed: %s. Will try again in %d seconds at %s.",
         schemaId.orElse(null),
