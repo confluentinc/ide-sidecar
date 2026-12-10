@@ -1,6 +1,7 @@
 package io.confluent.idesidecar.restapi.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -8,6 +9,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.UriInfo;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -67,6 +69,18 @@ public class UriUtilTest {
     assertRedacted("Is it up? Not yet", "Is it up? Not yet");
     assertRedacted("attempt #2 failed", "attempt #2 failed");
     assertEquals(null, UriUtil.redactUrls(null));
+  }
+
+  @Test
+  void redactUrlsShouldTakeLinearTimeOnALongRunOfSlashes() {
+    // the log filter redacts every line on the logging thread, so a hostile line mustn't stall it
+    var slashes = "/".repeat(100_000);
+    var repeatedHosts = "//a".repeat(30_000);
+
+    assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+      assertEquals(slashes, UriUtil.redactUrls(slashes));
+      assertEquals(repeatedHosts, UriUtil.redactUrls(repeatedHosts));
+    });
   }
 
   private static void assertRedacted(String text, String expected) {
