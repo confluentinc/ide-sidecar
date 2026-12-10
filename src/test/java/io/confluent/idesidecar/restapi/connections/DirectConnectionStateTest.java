@@ -1,11 +1,13 @@
 package io.confluent.idesidecar.restapi.connections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import io.confluent.idesidecar.restapi.clients.RetryAfterException;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import java.net.ConnectException;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class DirectConnectionStateTest {
@@ -36,5 +38,30 @@ class DirectConnectionStateTest {
     );
 
     assertEquals("Unable to reach the Schema Registry URL http://localhost:8081", message);
+  }
+
+  @Test
+  void schemaRegistryErrorMessageShouldLeaveTheUrlsSecretsOut() {
+    var withSecrets = "https://key:se/cret@sr.example:8081/x?token=abc";
+
+    var busy = DirectConnectionState.schemaRegistryErrorMessage(
+        new RetryAfterException(
+            new RestClientException("Too Many Requests", 429, 42901),
+            Duration.ofSeconds(1),
+            "retries ran out"
+        ),
+        withSecrets
+    );
+    var unreachable = DirectConnectionState.schemaRegistryErrorMessage(
+        new ConnectException("Connection refused"), withSecrets
+    );
+    var other = DirectConnectionState.schemaRegistryErrorMessage(
+        new IllegalStateException("bad " + withSecrets), withSecrets
+    );
+
+    for (var message : List.of(busy, unreachable, other)) {
+      assertFalse(message.contains("se/cret") || message.contains("token"), message);
+    }
+    assertEquals("Unable to reach the Schema Registry URL https://sr.example:8081/x", unreachable);
   }
 }

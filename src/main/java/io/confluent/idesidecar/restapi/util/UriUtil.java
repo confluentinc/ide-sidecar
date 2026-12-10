@@ -25,11 +25,18 @@ public class UriUtil {
   private static final String INVALID_URI = "Invalid URI: ";
 
   /**
-   * The query or fragment of a URL a URI parse error quotes, to the end of the line, since a
-   * malformed one can contain spaces.
+   * What comes before the input a URI or URL parse error quotes whole, to the end of the line.
+   */
+  private static final String PARSE_ERROR = "(?:at index \\d+|no protocol|Invalid URI): ";
+
+  private static final Pattern PARSE_ERROR_INPUT = Pattern.compile(PARSE_ERROR);
+
+  /**
+   * The query or fragment of a URL a parse error quotes, to the end of the line, since a malformed
+   * one can contain spaces.
    */
   private static final Pattern PARSE_ERROR_QUERY =
-      Pattern.compile("(at index \\d+: \\S*?)([?#]).*");
+      Pattern.compile("(" + PARSE_ERROR + "\\S*?)([?#]).*");
 
   /**
    * A {@code ?} or {@code #} after other text, or one that starts a {@code key=value}, to the next
@@ -47,19 +54,56 @@ public class UriUtil {
     if (text == null) {
       return null;
     }
-    var redacted = withoutUserInfo(text);
+    var redacted = withoutUserInfo(withoutParseErrorUserInfo(text));
     redacted = PARSE_ERROR_QUERY.matcher(redacted).replaceAll("$1$2<redacted>");
     return QUERY_OR_FRAGMENT.matcher(redacted).replaceAll("$1<redacted>");
   }
 
   /**
+   * {@code text} without the user info of each URL a parse error quotes: from its {@code //} up to
+   * the last {@code @} before a query, a fragment or the end of the line, since a malformed
+   * password can hold a space, a quote or an angle bracket, which end user info elsewhere.
+   */
+  private static String withoutParseErrorUserInfo(String text) {
+    var input = PARSE_ERROR_INPUT.matcher(text);
+    var result = new StringBuilder();
+    int copied = 0;
+    for (int from = 0; from < text.length() && input.find(from); ) {
+      int lineEnd = input.end();
+      while (lineEnd < text.length() && text.charAt(lineEnd) != '\n'
+          && text.charAt(lineEnd) != '\r') {
+        lineEnd++;
+      }
+      int queryStart = input.end();
+      while (queryStart < lineEnd && text.charAt(queryStart) != '?'
+          && text.charAt(queryStart) != '#') {
+        queryStart++;
+      }
+      int slashes = text.indexOf("//", input.end());
+      if (slashes >= 0 && slashes + 2 < queryStart) {
+        int lastAt = queryStart - 1;
+        while (lastAt >= slashes + 2 && text.charAt(lastAt) != '@') {
+          lastAt--;
+        }
+        if (lastAt >= slashes + 2) {
+          result.append(text, copied, slashes + 2);
+          copied = lastAt + 1;
+        }
+      }
+      // the rest of the line is this error's input, not another error
+      from = lineEnd;
+    }
+    return copied == 0 ? text : result.append(text, copied, text.length()).toString();
+  }
+
+  /**
    * {@code text} without the user info of each URL: everything after {@code //} up to the last
-   * {@code @} before whitespace, a quote, an angle bracket, a query or a fragment, since a malformed
-   * password can hold a {@code /} or an {@code @}, but an {@code @} in a query or fragment (an email
-   * address) isn't user info. A raw {@code ?} or {@code #} in a password isn't valid, so the part
-   * of the password before it shows. A path with an {@code @} loses its host too, which costs
-   * detail, never a secret. A single scan, since a regex that retries at each {@code //} in a long
-   * run of slashes takes quadratic time.
+   * {@code @} before whitespace, a quote, an angle bracket, a query or a fragment, since a
+   * malformed password can hold a {@code /} or an {@code @}, but an {@code @} in a query or
+   * fragment (an email address) isn't user info. A raw {@code ?} or {@code #} in a password isn't
+   * valid, so the part of the password before it shows. A path with an {@code @} loses its host
+   * too, which costs detail, never a secret. A single scan, since a regex that retries at each
+   * {@code //} in a long run of slashes takes quadratic time.
    */
   private static String withoutUserInfo(String text) {
     var result = new StringBuilder();
