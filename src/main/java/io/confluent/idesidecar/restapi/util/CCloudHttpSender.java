@@ -11,7 +11,7 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.ext.web.client.HttpResponse;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.time.Instant;
+import java.time.Duration;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
@@ -47,23 +47,13 @@ public class CCloudHttpSender {
     // through a method: retryPolicy is a CDI client proxy, which only delegates method calls
     // https://github.com/quarkusio/quarkus/blob/3.27.0/docs/src/main/asciidoc/cdi.adoc?plain=1#L228
     var budget = retryPolicy.budget();
-    var sendBy = Instant.now().plus(budget);
     // a request already sent runs to its own timeout, but one that would wait past the budget
     // for a permit isn't sent at all
-    Supplier<Throwable> budgetSpent = () -> {
-      var message = "Didn't send %s: its %s retry budget ran out while it waited for %s".formatted(
-          UriUtil.withoutQuery(url),
-          TimeUtil.humanReadableDuration(budget),
-          "a rate-limit permit"
-      );
-      Log.error(message);
-      return new TimeoutException(message);
-    };
-    retryPolicy.applyRetryWithoutCutoff(url,
+    retryPolicy.applyRetryWithoutCutoff(url, (sendBy, lastFailure) ->
         rateLimiter.withPermit(
             url,
             sendBy,
-            budgetSpent,
+            () -> notSent(url, budget, lastFailure.get()),
             () -> {
               // record the response inside the attempt, so the bucket's state is updated before
               // the permit is released and the next request reads it
@@ -74,6 +64,19 @@ public class CCloudHttpSender {
         )
     ).subscribe().with(promise::complete, promise::fail);
     return promise.future();
+  }
+
+  /**
+   * The failure for a request whose budget ran out before it could be sent, logged at ERROR.
+   */
+  private static TimeoutException notSent(String url, Duration budget, Throwable lastFailure) {
+    var message = "Didn't send %s: its %s retry budget ran out before it could be sent%s".formatted(
+        UriUtil.withoutQuery(url),
+        TimeUtil.humanReadableDuration(budget),
+        lastFailure == null ? "" : "; last failure: " + UriUtil.redactUrls(lastFailure.getMessage())
+    );
+    Log.error(message);
+    return new TimeoutException(message);
   }
 
   /**

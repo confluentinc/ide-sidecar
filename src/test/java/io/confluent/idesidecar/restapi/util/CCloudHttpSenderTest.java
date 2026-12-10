@@ -2,20 +2,25 @@ package io.confluent.idesidecar.restapi.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import io.smallrye.mutiny.Uni;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.ext.web.client.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 class CCloudHttpSenderTest {
@@ -30,7 +35,9 @@ class CCloudHttpSenderTest {
     // a budget that hasn't run out, so the request is sent and then stalls
     when(sender.retryPolicy.budget()).thenReturn(Duration.ofSeconds(40));
     when(sender.retryPolicy.applyRetryWithoutCutoff(eq(URL), any()))
-        .thenAnswer(invocation -> invocation.getArgument(1));
+        .thenAnswer(invocation -> invocation
+            .<BiFunction<Instant, Supplier<Throwable>, Uni<?>>>getArgument(1)
+            .apply(Instant.now().plusSeconds(40), () -> null));
 
     var result = sender.send(URL, () -> Future.failedFuture(new TimeoutException("stalled")));
 
@@ -118,5 +125,35 @@ class CCloudHttpSenderTest {
     assertInstanceOf(TimeoutException.class, failure);
     assertEquals(0, sent.get());
     assertEquals(0, sender.rateLimiter.inflight(URL));
+  }
+
+  @Test
+  void shouldNameTheLastFailureWhenItsBudgetRunsOutBeforeARetryIsSent() throws Exception {
+    var sender = new CCloudHttpSender();
+    sender.rateLimiter = new CCloudApiRateLimiter(true, 1000);
+    sender.retryPolicy = new CCloudHttpRetryPolicy();
+    sender.retryPolicy.maxTotalMs = 1_000;
+    sender.retryPolicy.initialBackoffMs = 100;
+    sender.retryPolicy.maxBackoffMs = 100;
+    sender.retryPolicy.maxRetries = 3;
+    sender.retryPolicy.defaultPermitsPerSecond = 4;
+    // without Retry-After, a 429 pauses the endpoint for 1s, past the retry's budget
+    HttpResponse<Buffer> tooManyRequests = mock();
+    when(tooManyRequests.statusCode()).thenReturn(429);
+    var sent = new AtomicInteger();
+
+    var failure = sender.send(URL, () -> {
+          sent.incrementAndGet();
+          return Future.succeededFuture(tooManyRequests);
+        })
+        .map(response -> (Throwable) new AssertionError("expected a failure"))
+        .recover(Future::succeededFuture)
+        .toCompletionStage()
+        .toCompletableFuture()
+        .get(5, TimeUnit.SECONDS);
+
+    assertInstanceOf(TimeoutException.class, failure);
+    assertEquals(1, sent.get());
+    assertTrue(failure.getMessage().contains("last failure: "), failure.getMessage());
   }
 }
