@@ -230,7 +230,11 @@ public class SidecarRestService extends RestService {
     } catch (IOException e) {
       for (Throwable t = e; t != null; t = t.getCause()) {
         if (t instanceof DeadlineHttpURLConnection.ErrorBodyCutOff cutOff) {
-          throw new RestClientException(cutOff.getMessage(), cutOff.status(), cutOff.status());
+          var error =
+              new RestClientException(cutOff.getMessage(), cutOff.status(), cutOff.status());
+          // suppressed, not the cause, so unwrapping still finds the response's status
+          error.addSuppressed(cutOff);
+          throw error;
         }
       }
       throw e;

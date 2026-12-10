@@ -138,23 +138,51 @@ class GenericProduceRecordDeadlineTest {
   }
 
   @Test
-  void shouldNotAnswerASchemaRegistryServerErrorTheSerdeRewrapsAsATimeout() {
-    var producer = producer(TIMEOUT);
-    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
-        .thenReturn(Optional.empty());
+  void shouldAnswerASchemaRegistryServerErrorTheSerdeRewrapsAs500() {
     // the serde turns a 500, as well as a 408, 503 or 504, into Kafka's own timeout
-    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
-        .thenThrow(new RuntimeException(
-            "Failed to serialize value",
-            new org.apache.kafka.common.errors.TimeoutException(
-                "Internal Server Error",
-                new RestClientException("Internal Server Error", 500, 50001)
-            )
-        ));
+    var producer = serializingFails(serverError("Internal Server Error", 50001));
 
     var failure = failureOf(producer, false);
 
-    assertFalse(failure instanceof ProduceTimeoutException, failure.toString());
+    var serverError = assertInstanceOf(RestClientException.class, failure);
+    assertEquals(500, serverError.getStatus());
+    assertEquals(50001, serverError.getErrorCode());
+  }
+
+  @Test
+  void shouldAnswerSchemaRegistrysOwnOperationTimeoutAsATimeout() {
+    var producer = serializingFails(serverError("Operation timed out", 50002));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+  }
+
+  @Test
+  void shouldAnswerAServerErrorWhoseBodyWasCutOffAsATimeout() {
+    var cutOff = new RestClientException("the rest didn't arrive in time", 500, 500);
+    cutOff.addSuppressed(new SocketTimeoutException("cut off at the deadline"));
+    var producer = serializingFails(new RuntimeException(
+        "Failed to serialize value",
+        new org.apache.kafka.common.errors.TimeoutException("cut off", cutOff)
+    ));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+  }
+
+  @Test
+  void shouldLeaveTheQueryOutOfABadRequestsMessage() {
+    var producer = serializingFails(
+        new RuntimeException("Failed to serialize value: no schema at https://u:p@h/x?t=1")
+    );
+
+    var failure = failureOf(producer, false);
+
+    var badRequest = assertInstanceOf(BadRequestException.class, failure);
+    assertFalse(badRequest.getMessage().contains("t=1"), badRequest.getMessage());
+    assertFalse(badRequest.getMessage().contains("u:p"), badRequest.getMessage());
   }
 
   @Test
@@ -270,6 +298,26 @@ class GenericProduceRecordDeadlineTest {
   }
 
   @Test
+  void shouldKeepTheRateLimitsErrorCodeWhenItsMessageEndsInAUrl() {
+    var producer = serializingFails(new RuntimeException(
+        "Failed to serialize value",
+        new ThrottlingQuotaExceededException(
+            "Too Many Requests, see https://docs.example/rl#limits; error code: 42901"
+        )
+    ));
+
+    var failure = failureOf(producer, false);
+
+    var tooManyRequests = assertInstanceOf(RestClientException.class, failure);
+    assertEquals(42901, tooManyRequests.getErrorCode());
+    assertEquals(
+        "Schema Registry rate-limited producing to topic topic: Too Many Requests, see"
+            + " https://docs.example/rl#<redacted>; error code: 42901",
+        tooManyRequests.getMessage()
+    );
+  }
+
+  @Test
   void aProduceTimeoutShouldAnswer504() {
     var response = new ExceptionMappers().mapProduceTimeoutException(
         new ProduceTimeoutException("Producing to topic t didn't finish within 20s", null)
@@ -287,6 +335,24 @@ class GenericProduceRecordDeadlineTest {
     producer.schemaManager = mock(SchemaManager.class);
     producer.recordSerializer = mock(RecordSerializer.class);
     return producer;
+  }
+
+  private static NotSending serializingFails(RuntimeException failure) {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
+        .thenThrow(failure);
+    return producer;
+  }
+
+  private static RuntimeException serverError(String message, int errorCode) {
+    return new RuntimeException(
+        "Failed to serialize value",
+        new org.apache.kafka.common.errors.TimeoutException(
+            message, new RestClientException(message, 500, errorCode)
+        )
+    );
   }
 
   private static Throwable failureOf(NotSending producer, boolean dryRun) {
