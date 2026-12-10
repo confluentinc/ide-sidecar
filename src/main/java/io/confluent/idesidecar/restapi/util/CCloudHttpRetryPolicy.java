@@ -15,8 +15,10 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
@@ -133,13 +135,24 @@ public class CCloudHttpRetryPolicy {
   /**
    * Like {@link #applyRetry(String, Uni)}, for a request whose answer mustn't be dropped once it's
    * sent, such as a token exchange that rotates the refresh token. The budget only stops new
-   * retries; an attempt in flight runs to its own request timeout.
+   * retries; an attempt in flight runs to its own request timeout. {@code attempt} gets the
+   * budget's deadline, by which it must have been sent, and the last failure retried, if any.
    */
-  public <T> Uni<T> applyRetryWithoutCutoff(String url, Uni<T> source) {
+  public <T> Uni<T> applyRetryWithoutCutoff(
+      String url,
+      BiFunction<Instant, Supplier<Throwable>, Uni<T>> attempt
+  ) {
     // per subscription, so a resubscribed source starts over
-    return Uni.createFrom().deferred(
-        () -> retryWithin(url, Instant.now().plusMillis(maxTotalMs), source, new Attempts())
-    );
+    return Uni.createFrom().deferred(() -> {
+      var deadline = Instant.now().plusMillis(maxTotalMs);
+      var attempts = new Attempts();
+      return retryWithin(
+          url,
+          deadline,
+          Uni.createFrom().deferred(() -> attempt.apply(deadline, attempts.lastFailure::get)),
+          attempts
+      );
+    });
   }
 
   /**
