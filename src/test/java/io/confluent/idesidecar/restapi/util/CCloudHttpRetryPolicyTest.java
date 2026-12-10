@@ -54,6 +54,30 @@ class CCloudHttpRetryPolicyTest {
   }
 
   @Test
+  void theDefaultRateMustBePositive() {
+    // a 0 would only fail on the first CCloud call
+    policy.defaultPermitsPerSecond = 0;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertEquals(
+        "ide-sidecar.connections.ccloud.rate-limit.default-permits-per-second must be positive,"
+            + " but is 0",
+        thrown.getMessage()
+    );
+  }
+
+  @Test
+  void theBudgetMustOutlastOnePermit() {
+    // no retry could ever start, since each needs one permit's time before the deadline
+    policy.maxTotalMs = 250;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertTrue(thrown.getMessage().contains("max-total-ms must be more than"), thrown.getMessage());
+  }
+
+  @Test
   void theInitialBackoffMustBePositive() {
     // a 0 wait fails every retry without Retry-After, since a delay must be positive
     policy.initialBackoffMs = 0;
