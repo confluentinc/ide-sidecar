@@ -4,6 +4,7 @@ import static io.confluent.idesidecar.restapi.util.RequestHeadersConstants.TARGE
 
 import io.confluent.idesidecar.restapi.auth.AuthErrors;
 import io.confluent.idesidecar.restapi.auth.CCloudOAuthContext;
+import io.confluent.idesidecar.restapi.auth.SessionCheckSupersededException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.confluent.idesidecar.restapi.models.ConnectionMetadata;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec;
@@ -147,6 +148,13 @@ public class CCloudConnectionState extends ConnectionState {
                 ).build();
           })
           .recover(failure -> {
+            if (failure instanceof SessionCheckSupersededException) {
+              // a sign-in or refresh replaced the token mid-check, and its own checks report on
+              // the new session
+              Log.debugf("CCloud session check of connection ID=%s: %s", getId(),
+                  failure.getMessage());
+              return Future.succeededFuture(withCurrentErrors(lastStatus));
+            }
             // a check that stalled, couldn't connect in time, or was rate limited says nothing
             // about the session, so don't report a healthy connection as expired because of it
             if (saysNothingAboutTheSession(failure) && isConnected(lastStatus)) {

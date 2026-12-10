@@ -628,7 +628,13 @@ class CCloudOAuthContextTest {
       var check = authContext.checkAuthenticationStatus();
       // signing in again replaces the token the check sent before its answer arrives
       await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
-      await(check);
+      check.toCompletionStage().toCompletableFuture()
+          .handle((ignored, failure) -> null)
+          .get(5, TimeUnit.SECONDS);
+
+      // not a rejection of the new session, so not an expired one
+      assertTrue(check.failed(), "the check returned " + check.result());
+      assertInstanceOf(SessionCheckSupersededException.class, check.cause());
     }
 
     assertEquals(0, logged(logs, Level.SEVERE, "token is expired"));
