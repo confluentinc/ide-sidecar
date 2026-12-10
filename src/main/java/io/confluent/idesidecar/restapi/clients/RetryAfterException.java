@@ -1,6 +1,7 @@
 package io.confluent.idesidecar.restapi.clients;
 
 import io.confluent.idesidecar.restapi.util.TimeUtil;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Duration;
@@ -28,8 +29,9 @@ public class RetryAfterException extends RestClientException {
         "Schema Registry asked to retry after %s, but %s: %s".formatted(
             describe(retryAfter),
             reason,
-            // the superclass appends the error code again
-            ERROR_CODE_SUFFIX.matcher(serverError.getMessage()).replaceFirst("")
+            // the superclass appends the error code again; the proxy and the message viewer show
+            // this message, which the log filter doesn't reach
+            UriUtil.redactUrls(ERROR_CODE_SUFFIX.matcher(serverError.getMessage()).replaceFirst(""))
         ),
         serverError.getStatus(),
         serverError.getErrorCode()
