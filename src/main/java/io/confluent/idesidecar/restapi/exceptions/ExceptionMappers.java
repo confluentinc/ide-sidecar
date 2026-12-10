@@ -219,6 +219,19 @@ public class ExceptionMappers {
   }
 
   @ServerExceptionMapper
+  public Response mapProduceTimeoutException(ProduceTimeoutException exception) {
+    var error = io.confluent.idesidecar.restapi.kafkarest.model.Error
+        .builder()
+        .errorCode(Status.GATEWAY_TIMEOUT.getStatusCode())
+        .message(exception.getMessage()).build();
+    return Response
+        .status(Status.GATEWAY_TIMEOUT)
+        .entity(error)
+        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON)
+        .build();
+  }
+
+  @ServerExceptionMapper
   public Response mapKafkaTimeoutException(TimeoutException exception) {
     var error = io.confluent.idesidecar.restapi.kafkarest.model.Error
         .builder()

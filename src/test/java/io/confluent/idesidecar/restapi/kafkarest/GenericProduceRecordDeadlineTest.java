@@ -1,6 +1,9 @@
 package io.confluent.idesidecar.restapi.kafkarest;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -11,25 +14,36 @@ import static org.mockito.Mockito.when;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClient;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClients;
 import io.confluent.idesidecar.restapi.clients.SidecarRestService;
+import io.confluent.idesidecar.restapi.exceptions.ExceptionMappers;
+import io.confluent.idesidecar.restapi.exceptions.ProduceTimeoutException;
 import io.smallrye.mutiny.Uni;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class GenericProduceRecordDeadlineTest {
 
   private static final Duration TIMEOUT = Duration.ofSeconds(20);
+  private static final ProduceRequestData DATA =
+      new ProduceRequestData(null, null, null, null, 1, null, "data");
+  private static final ProduceRequest REQUEST =
+      new ProduceRequest(null, List.of(), DATA, DATA, null);
 
   /**
-   * Hands back the serialized record instead of sending it.
+   * Counts the records it would send instead of sending them.
    */
   private static final class NotSending extends GenericProduceRecord {
 
+    final AtomicInteger sent = new AtomicInteger();
+
     @Override
     protected Uni<ProduceContext> sendSerializedRecord(ProduceContext c) {
+      sent.incrementAndGet();
       return Uni.createFrom().item(c);
     }
   }
@@ -37,28 +51,20 @@ class GenericProduceRecordDeadlineTest {
   @Test
   void shouldLookUpAndSerializeWithSchemasUnderOneDeadline() {
     var deadlines = new CopyOnWriteArrayList<Optional<Instant>>();
-    var producer = new NotSending();
-    producer.produceSchemaTimeoutMs = TIMEOUT.toMillis();
-    producer.schemaRegistryClients = mock(SchemaRegistryClients.class);
-    when(producer.schemaRegistryClients.getClientByKafkaClusterId(anyString(), anyString()))
-        .thenReturn(mock(SchemaRegistryClient.class));
-    producer.schemaManager = mock(SchemaManager.class);
+    var producer = producer(TIMEOUT);
     when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
         .thenAnswer(invocation -> {
           deadlines.add(SidecarRestService.currentDeadline());
           return Optional.empty();
         });
-    producer.recordSerializer = mock(RecordSerializer.class);
     when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
         .thenAnswer(invocation -> {
           deadlines.add(SidecarRestService.currentDeadline());
           return null;
         });
-    var data = new ProduceRequestData(null, null, null, null, 1, null, "data");
-    var request = new ProduceRequest(null, List.of(), data, data, null);
     var started = Instant.now();
 
-    producer.produce("connection", "cluster", "topic", true, request)
+    producer.produce("connection", "cluster", "topic", true, REQUEST)
         .await().atMost(Duration.ofSeconds(5));
 
     // Schema Registry's Retry-After waits would otherwise outlast the extension's 30s timeout
@@ -68,5 +74,100 @@ class GenericProduceRecordDeadlineTest {
       assertFalse(deadline.get().isBefore(started.plus(TIMEOUT)), deadline.get().toString());
       assertFalse(deadline.get().isAfter(Instant.now().plus(TIMEOUT)), deadline.get().toString());
     }
+  }
+
+  @Test
+  void shouldAnswerATimedOutLookupAsATimeout() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException(deadlinePassed()));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+    assertEquals(0, producer.sent.get());
+  }
+
+  @Test
+  void shouldAnswerATimedOutSerializationAsATimeoutRatherThanABadRequest() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException("Failed to serialize key", deadlinePassed()));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+    assertEquals(0, producer.sent.get());
+  }
+
+  @Test
+  void shouldNotSendOnceTheDeadlineHasPassed() {
+    var producer = producer(Duration.ofMillis(100));
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenAnswer(invocation -> {
+          // the lookups end just past the deadline without noticing it
+          Thread.sleep(200);
+          return Optional.empty();
+        });
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+    assertEquals(0, producer.sent.get());
+  }
+
+  @Test
+  void shouldEndATopicCheckThatOutlastsTheDeadline() {
+    var producer = new NativeProduceRecord();
+    producer.produceSchemaTimeoutMs = 200;
+    producer.topicManager = mock(TopicManager.class);
+    when(producer.topicManager.getKafkaTopic(anyString(), anyString(), anyBoolean()))
+        .thenReturn(Uni.createFrom().nothing());
+    var started = System.nanoTime();
+
+    var failure = assertThrows(
+        ProduceTimeoutException.class,
+        () -> producer.produce("connection", "cluster", "topic", false, REQUEST)
+            .await().atMost(Duration.ofSeconds(5))
+    );
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 2_000, "took " + elapsed);
+    assertTrue(failure.getMessage().contains("topic"), failure.getMessage());
+  }
+
+  @Test
+  void aProduceTimeoutShouldAnswer504() {
+    var response = new ExceptionMappers().mapProduceTimeoutException(
+        new ProduceTimeoutException("Producing to topic t didn't finish within 20s", null)
+    );
+
+    assertEquals(504, response.getStatus());
+  }
+
+  private static NotSending producer(Duration timeout) {
+    var producer = new NotSending();
+    producer.produceSchemaTimeoutMs = timeout.toMillis();
+    producer.schemaRegistryClients = mock(SchemaRegistryClients.class);
+    when(producer.schemaRegistryClients.getClientByKafkaClusterId(anyString(), anyString()))
+        .thenReturn(mock(SchemaRegistryClient.class));
+    producer.schemaManager = mock(SchemaManager.class);
+    producer.recordSerializer = mock(RecordSerializer.class);
+    return producer;
+  }
+
+  private static Throwable failureOf(NotSending producer, boolean dryRun) {
+    return producer.produce("connection", "cluster", "topic", dryRun, REQUEST)
+        .map(response -> (Throwable) new AssertionError("expected a failure"))
+        .onFailure().recoverWithItem(failure -> failure)
+        .await().atMost(Duration.ofSeconds(5));
+  }
+
+  private static SocketTimeoutException deadlinePassed() {
+    return new SocketTimeoutException(
+        "The deadline for Schema Registry request /subjects/topic-value/versions/1 has passed"
+    );
   }
 }

@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.io.StringWriter;
 import java.util.Map;
 import java.util.Optional;
+import org.jboss.logging.Logger;
 
 /**
  * Encapsulates logic to serialize data based on the schema type. Defaults to JSON serialization if
@@ -73,8 +74,10 @@ public class RecordSerializer {
     } catch (RuntimeException e) {
       // Wrap the exception with key/value information in the exception message.
       var what = isKey ? "key" : "value";
-      Log.errorf(e,
-          "Failed to serialize %s when producing message to topic %s", what, topicName
+      // the producer answers and logs a timeout, after the Schema Registry client logged it
+      Log.logf(
+          GenericProduceRecord.isTimeout(e) ? Logger.Level.DEBUG : Logger.Level.ERROR,
+          e, "Failed to serialize %s when producing message to topic %s", what, topicName
       );
       throw new RuntimeException(
           "Failed to serialize %s when producing message to topic %s: %s"
