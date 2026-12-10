@@ -79,8 +79,13 @@ public class UriUtil {
           && text.charAt(queryStart) != '#') {
         queryStart++;
       }
-      int slashes = text.indexOf("//", input.end());
-      if (slashes >= 0 && slashes + 2 < queryStart) {
+      // only up to this line's query, so each line is scanned once
+      int slashes = input.end();
+      while (slashes + 1 < queryStart
+          && (text.charAt(slashes) != '/' || text.charAt(slashes + 1) != '/')) {
+        slashes++;
+      }
+      if (slashes + 2 < queryStart) {
         int lastAt = queryStart - 1;
         while (lastAt >= slashes + 2 && text.charAt(lastAt) != '@') {
           lastAt--;
