@@ -324,22 +324,26 @@ public abstract class ConfluentRestClient {
           .repeating()
           .completionStage(
               () -> new PaginationState(firstUrl, limits),
-              state -> wrapRequest(
-                  state.nextUrl,
-                  state.startedAt,
-                  endBy -> Uni.createFrom().completionStage(
-                      get(state.nextUrl, headers, endBy)
-                          .map(result -> {
-                            checkResponse(result, state.nextUrl);
-                            // parse before firing onResponseReceived; a subclass may treat that
-                            // hook as a success signal, which shouldn't fire on parser failure
-                            var page = responseParser.parse(result.bodyAsString(), state);
-                            onResponseReceived(state.nextUrl, result);
-                            return page;
-                          })
-                          .toCompletionStage()
-                  )
-              ).subscribeAsCompletionStage()
+              state -> {
+                // parsing moves nextUrl on to the following page
+                var url = state.nextUrl;
+                return wrapRequest(
+                    url,
+                    state.startedAt,
+                    endBy -> Uni.createFrom().completionStage(
+                        get(url, headers, endBy)
+                            .map(result -> {
+                              checkResponse(result, url);
+                              // parse before firing onResponseReceived; a subclass may treat that
+                              // hook as a success signal, which shouldn't fire on parser failure
+                              var page = responseParser.parse(result.bodyAsString(), state);
+                              onResponseReceived(url, result);
+                              return page;
+                            })
+                            .toCompletionStage()
+                    )
+                ).subscribeAsCompletionStage();
+              }
           )
           .whilst(PageOfResults::hasNextPage) // include the last page
           .map(PageOfResults::items) // extract the items from the page
