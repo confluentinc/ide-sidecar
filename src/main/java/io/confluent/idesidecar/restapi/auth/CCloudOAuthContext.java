@@ -156,21 +156,23 @@ public class CCloudOAuthContext implements AuthContext {
                 );
               }
               // an answer about a token a sign-in or refresh has since replaced says nothing about
-              // the run
-              var tokenReplaced = tokens.get().controlPlaneToken != controlPlaneToken;
+              // the session now, so it neither expires the new one nor counts in its run
+              if (tokens.get().controlPlaneToken != controlPlaneToken) {
+                throw new SessionCheckSupersededException();
+              }
               if (!response.error().isNull()) {
                 // an expired session is checked every few seconds until it's refreshed or signed
                 // out, so only the first rejection in a run is an ERROR
                 var message = "Error in CCloud response while verifying the auth status "
                     + "of this connection: %s";
-                if (!tokenReplaced && rejectedChecks.getAndIncrement() == 0) {
+                if (rejectedChecks.getAndIncrement() == 0) {
                   Log.errorf(message, response.error());
                 } else {
                   Log.debugf(message, response.error());
                 }
                 // depending on what kinds of errors we get from CCloud, we might want to
                 // throw a different exception here (e.g. 429 Too Many Requests)
-              } else if (!tokenReplaced) {
+              } else {
                 var rejected = rejectedChecks.getAndSet(0);
                 if (rejected > 0) {
                   Log.infof(
@@ -195,11 +197,14 @@ public class CCloudOAuthContext implements AuthContext {
                   oldTokens.withErrors(
                       oldTokens.errors.withoutAuthStatusCheck()))
           )
-          .onFailure(failure ->
+          .onFailure(failure -> {
+            // the new session's own checks set its errors
+            if (!(failure instanceof SessionCheckSupersededException)) {
               tokens.updateAndGet(oldTokens ->
                   oldTokens.withErrors(
-                      oldTokens.errors.withAuthStatusCheck(failure.getMessage())))
-          );
+                      oldTokens.errors.withAuthStatusCheck(failure.getMessage())));
+            }
+          });
     } finally {
       writeLock.unlock();
     }

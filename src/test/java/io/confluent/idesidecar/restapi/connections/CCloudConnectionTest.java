@@ -13,6 +13,7 @@ import io.confluent.idesidecar.restapi.auth.CCloudOAuthContext;
 import io.confluent.idesidecar.restapi.auth.Token;
 import io.confluent.idesidecar.restapi.connections.ConnectionState.StateChangedListener;
 import io.confluent.idesidecar.restapi.auth.AuthErrors;
+import io.confluent.idesidecar.restapi.auth.SessionCheckSupersededException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
@@ -315,6 +316,19 @@ public class CCloudConnectionTest {
     var afterRateLimit = refreshStatus(connectionState);
 
     assertEquals(ConnectedState.SUCCESS, afterRateLimit.ccloud().state());
+  }
+
+  @Test
+  void refreshStatusShouldKeepLastStatusIfTheCheckedTokenWasReplaced() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+    when(authContext.checkAuthenticationStatus())
+        .thenReturn(Future.failedFuture(new SessionCheckSupersededException()));
+
+    var afterReplacement = refreshStatus(connectionState);
+
+    assertEquals(ConnectedState.SUCCESS, afterReplacement.ccloud().state());
   }
 
   @Test
