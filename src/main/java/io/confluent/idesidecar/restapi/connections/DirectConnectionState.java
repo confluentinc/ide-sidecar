@@ -20,6 +20,7 @@ import io.confluent.idesidecar.restapi.models.ConnectionStatusBuilder;
 import io.confluent.idesidecar.restapi.models.ConnectionStatusKafkaClusterStatusBuilder;
 import io.confluent.idesidecar.restapi.models.ConnectionStatusSchemaRegistryStatusBuilder;
 import io.confluent.idesidecar.restapi.util.SchemaRegistryUtil;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.schemaregistry.client.security.SslFactory;
 import io.quarkus.logging.Log;
@@ -258,16 +259,20 @@ public class DirectConnectionState extends ConnectionState {
   /**
    * The error a failed Schema Registry status check shows for {@code cause}.
    */
-  static String schemaRegistryErrorMessage(Throwable cause, String uri) {
+  static String schemaRegistryErrorMessage(Throwable cause, String configuredUri) {
+    // the extension shows this, and the log filter doesn't see it; a URI typed in by hand can have
+    // a malformed password, which redactUrls also leaves out
+    var uri = UriUtil.redactUrls(UriUtil.withoutQuery(configuredUri));
     if (cause instanceof RetryAfterException) {
       // Schema Registry was reached, and asked us to wait
-      return "%s (%s)".formatted(cause.getMessage(), uri);
+      return "%s (%s)".formatted(UriUtil.redactUrls(cause.getMessage()), uri);
     } else if (cause instanceof UnknownHostException) {
       return "Unable to resolve the Schema Registry URL %s".formatted(uri);
     } else if (cause instanceof IOException || cause instanceof RestClientException) {
       return "Unable to reach the Schema Registry URL %s".formatted(uri);
     }
-    return "Failed to connect to Schema Registry: %s".formatted(cause.getMessage());
+    return "Failed to connect to Schema Registry: %s"
+        .formatted(UriUtil.redactUrls(cause.getMessage()));
   }
 
   public interface ClientOperation<ClientT, T> {

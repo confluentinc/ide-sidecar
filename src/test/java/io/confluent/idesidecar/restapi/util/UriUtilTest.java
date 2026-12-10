@@ -65,6 +65,17 @@ public class UriUtilTest {
     assertRedacted("https://h/p#a'b&token=secret", "https://h/p#<redacted>");
     // user info runs to the last @, so a path with one loses its host too
     assertRedacted("http://host:1/a@b", "http://b");
+    // a parse error quotes its input whole, so its user info can hold a space or a bracket
+    assertRedacted(
+        "Illegal character in authority at index 8: https://user:my secret@host/x",
+        "Illegal character in authority at index 8: https://host/x"
+    );
+    assertRedacted(
+        "Illegal character in authority at index 8: https://us<er:pw@host/x?a=b c",
+        "Illegal character in authority at index 8: https://host/x?<redacted>"
+    );
+    assertRedacted("no protocol: h/p?token=a b", "no protocol: h/p?<redacted>");
+    assertRedacted("Invalid URI: https://h/p?token=a b", "Invalid URI: https://h/p?<redacted>");
     assertRedacted("connection reset", "connection reset");
     assertRedacted("Is it up? Not yet", "Is it up? Not yet");
     assertRedacted("attempt #2 failed", "attempt #2 failed");
@@ -76,10 +87,12 @@ public class UriUtilTest {
     // the log filter redacts every line on the logging thread, so a hostile line mustn't stall it
     var slashes = "/".repeat(100_000);
     var repeatedHosts = "//a".repeat(30_000);
+    var repeatedParseErrors = "at index 1: //a ".repeat(10_000);
 
     assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
       assertEquals(slashes, UriUtil.redactUrls(slashes));
       assertEquals(repeatedHosts, UriUtil.redactUrls(repeatedHosts));
+      assertEquals(repeatedParseErrors, UriUtil.redactUrls(repeatedParseErrors));
     });
   }
 
