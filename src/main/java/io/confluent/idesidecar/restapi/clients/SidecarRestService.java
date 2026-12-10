@@ -267,10 +267,9 @@ public class SidecarRestService extends RestService {
       return Optional.of("its deadline passed");
     }
     if (left != null && wait.plus(MIN_TIME_TO_SEND).compareTo(left) > 0) {
-      return Optional.of(honoringRetryAfter
-          ? "Schema Registry asked to wait %s, but only %s were left".formatted(
-              RetryAfterException.describe(wait), RetryAfterException.describe(left))
-          : "only %s were left to wait".formatted(RetryAfterException.describe(left)));
+      return Optional.of("only %s were left, too little to wait %s and send again".formatted(
+          RetryAfterException.describe(left), RetryAfterException.describe(wait)
+      ));
     }
     return Optional.empty();
   }
