@@ -61,7 +61,7 @@ public class CCloudHttpRetryPolicy {
       name = "ide-sidecar.connections.ccloud.rate-limit.default-permits-per-second",
       defaultValue = "4"
   )
-  int defaultPermitsPerSecond;
+  int defaultPermitsPerSecond = 4;
 
   @ConfigProperty(
       name = "ide-sidecar.connections.ccloud.rate-limit.retry.initial-backoff-ms",
@@ -99,21 +99,35 @@ public class CCloudHttpRetryPolicy {
    */
   @PostConstruct
   void checkSettings() {
-    check(maxTotalMs > 0, "max-total-ms must be positive, but is %d", maxTotalMs);
-    check(initialBackoffMs > 0, "initial-backoff-ms must be positive, but is %d", initialBackoffMs);
+    check(
+        defaultPermitsPerSecond > 0,
+        "default-permits-per-second must be positive, but is %d", defaultPermitsPerSecond
+    );
+    check(maxTotalMs > 0, "retry.max-total-ms must be positive, but is %d", maxTotalMs);
+    // a retry must start at least one permit's time before the deadline
+    var permitMs = 1000.0 / defaultPermitsPerSecond;
+    check(
+        maxTotalMs > permitMs,
+        "retry.max-total-ms must be more than one permit's time (%sms), but is %d",
+        permitMs, maxTotalMs
+    );
+    check(
+        initialBackoffMs > 0,
+        "retry.initial-backoff-ms must be positive, but is %d", initialBackoffMs
+    );
     check(
         maxBackoffMs >= initialBackoffMs,
-        "max-backoff-ms must be at least initial-backoff-ms (%d), but is %d",
+        "retry.max-backoff-ms must be at least initial-backoff-ms (%d), but is %d",
         initialBackoffMs, maxBackoffMs
     );
-    check(maxRetries >= 0, "max-retries must not be negative, but is %d", maxRetries);
-    check(jitterFactor >= 0, "jitter-factor must not be negative, but is %s", jitterFactor);
+    check(maxRetries >= 0, "retry.max-retries must not be negative, but is %d", maxRetries);
+    check(jitterFactor >= 0, "retry.jitter-factor must not be negative, but is %s", jitterFactor);
   }
 
   private static void check(boolean ok, String message, Object... args) {
     if (!ok) {
       throw new IllegalStateException(
-          "ide-sidecar.connections.ccloud.rate-limit.retry." + message.formatted(args)
+          "ide-sidecar.connections.ccloud.rate-limit." + message.formatted(args)
       );
     }
   }
