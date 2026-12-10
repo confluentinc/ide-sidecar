@@ -95,8 +95,9 @@ public class CCloudHttpRetryPolicy {
 
   /**
    * Fail at startup on settings that would break every CCloud call or retry: a rate, budget or
-   * first wait that isn't positive, a budget too short for any retry, a longest wait under the
-   * first, or a negative retry count or jitter.
+   * first wait that isn't positive, a longest wait under the first, a negative retry count or
+   * jitter, a budget no longer than one permit's time, or, when retries are on, one too short for
+   * any retry.
    */
   @PostConstruct
   void checkSettings() {
@@ -105,14 +106,6 @@ public class CCloudHttpRetryPolicy {
         "default-permits-per-second must be positive, but is %d", defaultPermitsPerSecond
     );
     check(maxTotalMs > 0, "retry.max-total-ms must be positive, but is %d", maxTotalMs);
-    // a retry waits at least the first backoff, then needs one permit's time before the deadline
-    var shortestRetryMs = initialBackoffMs + (long) Math.ceil(1000.0 / defaultPermitsPerSecond);
-    check(
-        maxRetries == 0 || maxTotalMs > shortestRetryMs,
-        "retry.max-total-ms must be more than initial-backoff-ms plus one permit's time"
-            + " (1000 / default-permits-per-second), %dms, but is %d",
-        shortestRetryMs, maxTotalMs
-    );
     check(
         initialBackoffMs > 0,
         "retry.initial-backoff-ms must be positive, but is %d", initialBackoffMs
@@ -124,6 +117,21 @@ public class CCloudHttpRetryPolicy {
     );
     check(maxRetries >= 0, "retry.max-retries must not be negative, but is %d", maxRetries);
     check(jitterFactor >= 0, "retry.jitter-factor must not be negative, but is %s", jitterFactor);
+    // a request can wait one permit's time behind another, and a retry first waits the first
+    // backoff too; subtracting, since a huge backoff would overflow a sum
+    var permitMs = (long) Math.ceil(1000.0 / defaultPermitsPerSecond);
+    check(
+        maxTotalMs > permitMs,
+        "retry.max-total-ms must be more than one permit's time"
+            + " (1000 / default-permits-per-second, %dms), but is %d",
+        permitMs, maxTotalMs
+    );
+    check(
+        maxRetries == 0 || maxTotalMs - permitMs > initialBackoffMs,
+        "retry.max-total-ms must be more than initial-backoff-ms (%d) plus one permit's time"
+            + " (%dms), but is %d; or set retry.max-retries to 0",
+        initialBackoffMs, permitMs, maxTotalMs
+    );
   }
 
   private static void check(boolean ok, String message, Object... args) {

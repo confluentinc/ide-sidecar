@@ -76,8 +76,8 @@ class CCloudHttpRetryPolicyTest {
 
     assertEquals(
         "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be more than"
-            + " initial-backoff-ms plus one permit's time (1000 / default-permits-per-second),"
-            + " 1250ms, but is 1000",
+            + " initial-backoff-ms (1000) plus one permit's time (250ms), but is 1000;"
+            + " or set retry.max-retries to 0",
         thrown.getMessage()
     );
   }
@@ -85,11 +85,43 @@ class CCloudHttpRetryPolicyTest {
   @Test
   void theBudgetNeedNotOutlastABackoffWhenRetriesAreOff() {
     policy.maxRetries = 0;
-    policy.maxTotalMs = 200;
+    policy.maxTotalMs = 300;
 
     policy.checkSettings();
   }
 
+  @Test
+  void theBudgetMustOutlastOnePermitEvenWhenRetriesAreOff() {
+    // a request can wait one permit's time behind another
+    policy.maxRetries = 0;
+    policy.maxTotalMs = 200;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertEquals(
+        "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms must be more than one"
+            + " permit's time (1000 / default-permits-per-second, 250ms), but is 200",
+        thrown.getMessage()
+    );
+  }
+
+  @Test
+  void aHugeBackoffShouldNotOverflowTheBudgetCheck() {
+    policy.initialBackoffMs = Long.MAX_VALUE;
+    policy.maxBackoffMs = Long.MAX_VALUE;
+
+    assertThrows(IllegalStateException.class, policy::checkSettings);
+  }
+
+  @Test
+  void aBackoffThatIsntPositiveShouldBeNamedBeforeTheBudget() {
+    policy.initialBackoffMs = 0;
+    policy.maxTotalMs = 200;
+
+    var thrown = assertThrows(IllegalStateException.class, policy::checkSettings);
+
+    assertTrue(thrown.getMessage().contains("initial-backoff-ms must be positive"));
+  }
 
   @Test
   void theInitialBackoffMustBePositive() {
