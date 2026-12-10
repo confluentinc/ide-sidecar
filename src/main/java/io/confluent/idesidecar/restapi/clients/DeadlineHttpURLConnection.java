@@ -19,18 +19,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * An {@link HttpURLConnection} whose response body stops being read once a deadline passes. A
- * read timeout bounds only each read, so a server that sends its body a few bytes at a time could
- * otherwise keep a request going long past the deadline.
+ * An {@link HttpURLConnection} whose response stops being read once a deadline passes. A read
+ * timeout bounds only each read, and is set when the request starts, so a server that sends its
+ * response a few bytes at a time, or stalls after headers that arrive just before the deadline,
+ * could otherwise keep a request going long past it.
  *
- * <p>The check runs on the reading thread, before each read. Closing the connection from another
- * thread doesn't work here: closing the JDK's response stream waits for the lock that a blocked
- * read holds.
- *
- * <p>The JDK reads the status line and headers inside one call, so a server that sends its headers
- * a few bytes at a time would hold that call open the same way. That call runs on a virtual thread
- * instead, and the caller waits for it only until the deadline, then interrupts it, which closes
- * its socket whether it's still connecting, sending or reading.
+ * <p>So the status line and headers, read inside one JDK call, and each read of the body run on a
+ * virtual thread, and the caller waits for it only until the deadline, then interrupts it, which
+ * closes its socket whether it's still connecting, sending or reading. Closing the connection from
+ * the caller's thread doesn't work here: closing the JDK's response stream waits for the lock that
+ * a blocked read holds.
  */
 final class DeadlineHttpURLConnection extends HttpURLConnection {
 
@@ -105,6 +103,15 @@ final class DeadlineHttpURLConnection extends HttpURLConnection {
     SocketTimeoutException create() throws IOException;
   }
 
+  /**
+   * A blocking call that reads from the connection.
+   */
+  @FunctionalInterface
+  private interface Read<T> {
+
+    T run() throws IOException;
+  }
+
   @Override
   public OutputStream getOutputStream() throws IOException {
     return delegate.getOutputStream();
@@ -135,31 +142,48 @@ final class DeadlineHttpURLConnection extends HttpURLConnection {
    */
   private int awaitResponseCode() throws IOException {
     CompletableFuture<Integer> code;
+    Thread reader;
     synchronized (this) {
       if (status == null) {
         if (!Instant.now().isBefore(deadline)) {
           throw deadlinePassed(url.getPath());
         }
-        var reading = new CompletableFuture<Integer>();
-        status = reading;
-        statusReader = Thread.ofVirtual().name("schema-registry-response").start(() -> {
-          try {
-            reading.complete(delegate.getResponseCode());
-          } catch (Throwable e) {
-            reading.completeExceptionally(e);
-          }
-        });
+        status = new CompletableFuture<>();
+        statusReader = startReading("schema-registry-response", status, delegate::getResponseCode);
       }
       code = status;
+      reader = statusReader;
     }
+    return await(code, reader, () -> deadlinePassed(url.getPath()));
+  }
+
+  /**
+   * Run {@code read} on a virtual thread that completes {@code result}.
+   */
+  private static <T> Thread startReading(String name, CompletableFuture<T> result, Read<T> read) {
+    return Thread.ofVirtual().name(name).start(() -> {
+      try {
+        result.complete(read.run());
+      } catch (Throwable e) {
+        result.completeExceptionally(e);
+      }
+    });
+  }
+
+  /**
+   * Wait for {@code result} until the deadline, then stop {@code reader} and throw {@code late}'s
+   * error.
+   */
+  private <T> T await(CompletableFuture<T> result, Thread reader, DeadlineError late)
+      throws IOException {
     try {
       var left = Duration.between(Instant.now(), deadline);
-      return code.get(Math.max(0, left.toNanos()), TimeUnit.NANOSECONDS);
+      return result.get(Math.max(0, left.toNanos()), TimeUnit.NANOSECONDS);
     } catch (TimeoutException | CancellationException e) {
-      abandonStatus();
-      throw deadlinePassed(url.getPath());
+      abandon(result, reader);
+      throw late.create();
     } catch (InterruptedException e) {
-      abandonStatus();
+      abandon(result, reader);
       Thread.currentThread().interrupt();
       throw new InterruptedIOException("Interrupted waiting for Schema Registry's response");
     } catch (ExecutionException e) {
@@ -177,12 +201,12 @@ final class DeadlineHttpURLConnection extends HttpURLConnection {
   }
 
   /**
-   * Stop reading the status: a virtual thread blocked connecting, sending or reading closes its
-   * socket when interrupted.
+   * Stop a read: a virtual thread blocked connecting, sending or reading closes its socket when
+   * interrupted.
    */
-  private synchronized void abandonStatus() {
-    status.cancel(false);
-    statusReader.interrupt();
+  private static void abandon(CompletableFuture<?> result, Thread reader) {
+    result.cancel(false);
+    reader.interrupt();
   }
 
   @Override
@@ -326,20 +350,20 @@ final class DeadlineHttpURLConnection extends HttpURLConnection {
 
     @Override
     public int read() throws IOException {
-      checkDeadline();
-      return super.read();
+      return untilDeadline(in::read);
     }
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
-      checkDeadline();
-      return super.read(b, off, len);
+      return untilDeadline(() -> in.read(b, off, len));
     }
 
-    private void checkDeadline() throws IOException {
+    private int untilDeadline(Read<Integer> read) throws IOException {
       if (!Instant.now().isBefore(deadline)) {
         throw error.create();
       }
+      var result = new CompletableFuture<Integer>();
+      return await(result, startReading("schema-registry-body", result, read), error);
     }
   }
 

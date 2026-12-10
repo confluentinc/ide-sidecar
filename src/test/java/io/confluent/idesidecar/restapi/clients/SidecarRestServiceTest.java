@@ -418,6 +418,55 @@ class SidecarRestServiceTest {
     assertErrorKeptAtTheDeadline(status, restService);
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {200, 404})
+  @Timeout(10)
+  void shouldEndABodyThatStallsAfterLateHeadersAtTheDeadline(int status) throws Exception {
+    // the read timeout is set when the request starts, so it alone would run a full deadline past
+    // headers that arrive just before the deadline
+    var restService = startService(NO_BACKOFF);
+    answerLateThenStall(status, Duration.ofMillis(800));
+    var started = System.nanoTime();
+
+    var e = assertThrows(
+        Exception.class,
+        () -> SidecarRestService.withDeadline(
+            Instant.now().plusSeconds(1),
+            restService::getSchemaTypes
+        )
+    );
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 1_400, "took " + elapsed);
+    if (status != 200) {
+      assertEquals(status, assertInstanceOf(RestClientException.class, e).getStatus());
+    }
+    assertEquals(1, requests.size());
+  }
+
+  /**
+   * Make the server send {@code status}'s headers after {@code delay}, then one byte of a longer
+   * body, then nothing.
+   */
+  private void answerLateThenStall(int status, Duration delay) {
+    server.removeContext("/");
+    server.createContext("/", exchange -> {
+      requests.add(new Request(System.nanoTime(), null));
+      try {
+        Thread.sleep(delay);
+        exchange.sendResponseHeaders(status, 100);
+        var body = exchange.getResponseBody();
+        body.write('[');
+        body.flush();
+        Thread.sleep(Duration.ofSeconds(5));
+      } catch (IOException e) {
+        // the client stopped reading
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    });
+  }
+
   /**
    * Make the server answer with {@code status} and {@code Retry-After: 1}, then send the error body
    * after {@code gaps} pauses of {@code gap} each.
