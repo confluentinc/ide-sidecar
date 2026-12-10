@@ -10,6 +10,7 @@ import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.smallrye.mutiny.Uni;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -161,6 +162,14 @@ class CCloudHttpRetryPolicyTest {
     var wait = policy.nextDelay(0, 30, NOW, NOW.plusSeconds(10), () -> 0.0);
 
     assertTrue(wait.isEmpty());
+  }
+
+  @Test
+  void shouldWaitOutARetryAfterThatFitsEvenWhenItsJitterWouldNot() {
+    // 35s plus up to 20% jitter can pass a deadline 39s away, though 35s alone fits
+    var wait = policy.nextDelay(0, 35, NOW, NOW.plusSeconds(39), () -> 0.9);
+
+    assertEquals(Optional.of(Duration.ofSeconds(35)), wait);
   }
 
   @Test
