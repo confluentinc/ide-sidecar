@@ -111,7 +111,9 @@ public abstract class GenericProduceRecord {
   public Uni<ProduceResponse> produce(ProduceContext produceContext, boolean dryRun) {
     var uptoDryRun = uniItem(produceContext)
         .chain(this::ensureKeyOrValueDataExists)
-        .chain(this::fetchSchemaRegistryClient)
+        .chain(c -> withinDeadline(
+            c, "getting the Schema Registry client", fetchSchemaRegistryClient(c)
+        ))
         // the Schema Registry client can wait for a lock another request holds, so these answer
         // at the deadline even while that wait goes on
         .chain(c -> withinDeadline(c, "looking up the schemas", getSchemas(c)))

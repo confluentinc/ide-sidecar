@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import io.confluent.idesidecar.restapi.clients.KafkaProducerClients;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClient;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClients;
 import io.confluent.idesidecar.restapi.clients.SidecarRestService;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.errors.ThrottlingQuotaExceededException;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +92,53 @@ class GenericProduceRecordDeadlineTest {
 
     assertInstanceOf(ProduceTimeoutException.class, failure);
     assertEquals(0, producer.sent.get());
+  }
+
+  @Test
+  void shouldAnswerAtTheDeadlineWhileGettingTheSchemaRegistryClient() {
+    var producer = producer(Duration.ofMillis(300));
+    when(producer.schemaRegistryClients.getClientByKafkaClusterId(anyString(), anyString()))
+        .thenAnswer(invocation -> {
+          Thread.sleep(3_000);
+          return mock(SchemaRegistryClient.class);
+        });
+    var started = System.nanoTime();
+
+    var failure = failureOf(producer, false);
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+    assertTrue(elapsed.toMillis() < 1_500, "took " + elapsed);
+  }
+
+  @Test
+  void shouldAnswerAtTheDeadlineWhileGettingTheProducer() {
+    var producer = new NativeProduceRecord();
+    producer.produceSchemaTimeoutMs = 500;
+    producer.topicManager = mock(TopicManager.class);
+    when(producer.topicManager.getKafkaTopic(anyString(), anyString(), anyBoolean()))
+        .thenReturn(Uni.createFrom().item(mock(TopicDescription.class)));
+    producer.schemaRegistryClients = mock(SchemaRegistryClients.class);
+    producer.schemaManager = mock(SchemaManager.class);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    producer.recordSerializer = mock(RecordSerializer.class);
+    producer.kafkaProducerClients = mock(KafkaProducerClients.class);
+    when(producer.kafkaProducerClients.getClient(anyString(), anyString()))
+        .thenAnswer(invocation -> {
+          Thread.sleep(3_000);
+          return null;
+        });
+    var started = System.nanoTime();
+
+    var failure = assertThrows(
+        ProduceTimeoutException.class,
+        () -> producer.produce("connection", "cluster", "topic", false, REQUEST)
+            .await().atMost(Duration.ofSeconds(5))
+    );
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 1_500, "took " + elapsed + ": " + failure.getMessage());
   }
 
   @Test

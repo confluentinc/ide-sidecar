@@ -40,7 +40,7 @@ public class NativeProduceRecord extends GenericProduceRecord {
   @Override
   protected Uni<ProduceContext> sendSerializedRecord(ProduceContext c) {
     return withinDeadline(c, "checking the topic", ensureTopicPartitionExists(c))
-        .chain(this::fetchProducerClient)
+        .chain(ctx -> withinDeadline(ctx, "getting the producer", fetchProducerClient(ctx)))
         .chain(ctx -> beforeDeadline(ctx, "sending the record"))
         // ctx is just c but with the Producer instance set
         .chain(ctx ->
