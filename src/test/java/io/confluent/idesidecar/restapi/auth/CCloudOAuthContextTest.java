@@ -4,6 +4,7 @@ import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -13,12 +14,15 @@ import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.confluent.idesidecar.restapi.auth.CCloudOAuthContext.ExchangeControlPlaneTokenRequest;
 import io.confluent.idesidecar.restapi.connections.ConnectionStateManager;
+import io.confluent.idesidecar.restapi.exceptions.CCloudAuthenticationFailedException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.util.CCloud;
 import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.confluent.idesidecar.restapi.util.CCloudTestUtil;
 import io.quarkiverse.wiremock.devservice.ConnectWireMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.vertx.core.Future;
 import io.vertx.junit5.VertxTestContext;
 import jakarta.inject.Inject;
 import java.net.MalformedURLException;
@@ -27,6 +31,7 @@ import java.net.URISyntaxException;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -548,6 +553,118 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void checkAuthenticationStatusShouldLogARunOfRejectionsOnceAndTheRecovery() throws Exception {
+    var rejected = wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var logs = LogCapture.of(CCloudOAuthContext.class);
+    var authContext = new CCloudOAuthContext();
+    await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+
+    try (logs) {
+      for (int i = 0; i < 3; i++) {
+        assertFalse(await(authContext.checkAuthenticationStatus()));
+      }
+      wireMock.removeStubMapping(rejected);
+      assertTrue(await(authContext.checkAuthenticationStatus()));
+    }
+
+    assertEquals(1, logged(logs, Level.SEVERE, "token is expired"));
+    assertEquals(1, logged(logs, Level.INFO, "accepted"));
+  }
+
+  @Test
+  void checkAuthenticationStatusShouldLogTheRecoveryAfterARefresh() throws Exception {
+    var rejected = wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var logs = LogCapture.of(CCloudOAuthContext.class);
+    var authContext = new CCloudOAuthContext();
+
+    try (logs) {
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(authContext.checkAuthenticationStatus());
+      await(authContext.checkAuthenticationStatus());
+      var refreshed = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+          authContext.getRefreshToken().token()
+      );
+      var controlPlane = ccloudTestUtil.expectControlPlaneAndDataPlaneTokenExchangeRequest(
+          refreshed.id_token(), null, null
+      );
+      ccloudTestUtil.expectCheckJwtRequest(controlPlane.token());
+      await(authContext.refresh(null));
+      wireMock.removeStubMapping(rejected);
+      await(authContext.checkAuthenticationStatus());
+    }
+
+    // a refresh doesn't end the run; the next accepted check does
+    assertEquals(1, logged(logs, Level.SEVERE, "token is expired"));
+    assertEquals(1, logged(logs, Level.INFO, "accepted this connection's session again"));
+  }
+
+  @Test
+  void checkAuthenticationStatusShouldIgnoreARejectionOfATokenReplacedMidCheck() throws Exception {
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withFixedDelay(500)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var logs = LogCapture.of(CCloudOAuthContext.class);
+    var authContext = new CCloudOAuthContext();
+
+    try (logs) {
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      var check = authContext.checkAuthenticationStatus();
+      // signing in again replaces the token the check sent before its answer arrives
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      check.toCompletionStage().toCompletableFuture()
+          .handle((ignored, failure) -> null)
+          .get(5, TimeUnit.SECONDS);
+
+      // not a rejection of the new session, so not an expired one
+      assertTrue(check.failed(), "the check returned " + check.result());
+      assertInstanceOf(SessionCheckSupersededException.class, check.cause());
+    }
+
+    assertEquals(0, logged(logs, Level.SEVERE, "token is expired"));
+  }
+
+  @Test
+  void checkAuthenticationStatusShouldLogTheFirstRejectionAfterSigningInAgain() throws Exception {
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withBody("{\"error\":{\"code\":401,\"message\":\"token is expired\"}}"))
+            .atPriority(50)
+    );
+    var logs = LogCapture.of(CCloudOAuthContext.class);
+    var authContext = new CCloudOAuthContext();
+
+    try (logs) {
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(authContext.checkAuthenticationStatus());
+      await(authContext.checkAuthenticationStatus());
+      await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+      await(authContext.checkAuthenticationStatus());
+    }
+
+    // one for each session
+    assertEquals(2, logged(logs, Level.SEVERE, "token is expired"));
+  }
+
+  @Test
   void checkAuthenticationStatusShouldReturnFalseIfTheControlPlaneTokenIsAbsent() throws Throwable {
     var testContext = new VertxTestContext();
     var authContext = new CCloudOAuthContext();
@@ -572,6 +689,33 @@ class CCloudOAuthContextTest {
 
     assertTrue(testContext.awaitCompletion(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS));
 
+    if (testContext.failed()) {
+      throw testContext.causeOfFailure();
+    }
+  }
+
+  @Test
+  void checkAuthenticationStatusShouldFailClearlyIfCCloudLeavesOutTheErrorField()
+      throws Throwable {
+    var testContext = new VertxTestContext();
+    var authContext = new CCloudOAuthContext();
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(WireMock.aResponse().withStatus(200).withBody("{}"))
+            .atPriority(50)
+    );
+
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .compose(AuthContext::checkAuthenticationStatus)
+        .onComplete(
+            testContext.failing(failure ->
+                testContext.verify(() -> {
+                  assertInstanceOf(CCloudAuthenticationFailedException.class, failure);
+                  assertNotNull(authContext.getErrors().authStatusCheck());
+                  testContext.completeNow();
+                })));
+
+    assertTrue(testContext.awaitCompletion(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS));
     if (testContext.failed()) {
       throw testContext.causeOfFailure();
     }
@@ -876,5 +1020,16 @@ class CCloudOAuthContextTest {
     } catch (MalformedURLException | URISyntaxException e) {
       return false;
     }
+  }
+
+  private static long logged(LogCapture logs, Level level, String text) {
+    return logs.messages(level).stream()
+        .filter(message -> message != null && message.contains(text))
+        .count();
+  }
+
+  private static <T> T await(Future<T> future) throws Exception {
+    return future.toCompletionStage().toCompletableFuture()
+        .get(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS);
   }
 }
