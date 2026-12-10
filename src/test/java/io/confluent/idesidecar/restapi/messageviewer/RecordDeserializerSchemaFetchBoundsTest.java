@@ -356,6 +356,8 @@ class RecordDeserializerSchemaFetchBoundsTest {
       assertTrue(subjectLookups.get() > 0, "decoding didn't look the schema up again");
       assertTrue(elapsed.toMillis() < 3_000, "took " + elapsed);
       assertNotNull(result.errorMessage());
+      // the Schema Registry client logged the 429 give-up at ERROR; the serde drops its cause
+      assertEquals(List.of(), errorsFrom(RecordDeserializer.class));
       // cached like a fetch failure, so the next record sends nothing
       var lookups = subjectLookups.get();
       deserializer.deserialize(AVRO_STRING_RECORD, client, context, false);

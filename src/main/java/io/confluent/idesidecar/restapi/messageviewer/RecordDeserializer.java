@@ -553,9 +553,12 @@ public class RecordDeserializer {
     var detail = Stream.of(reason, e.getMessage())
         .filter(Objects::nonNull)
         .collect(Collectors.joining(": "));
-    // at DEBUG when the Schema Registry client already logged giving up on it at ERROR
+    // at DEBUG when the Schema Registry client already logged giving up on it at ERROR. A 429
+    // only gets past that client as a give-up, and the serde rewraps one without its cause.
+    var alreadyLogged =
+        SidecarRestService.loggedGivingUp(e) || e instanceof ThrottlingQuotaExceededException;
     Log.logf(
-        SidecarRestService.loggedGivingUp(e) ? Logger.Level.DEBUG : Logger.Level.ERROR,
+        alreadyLogged ? Logger.Level.DEBUG : Logger.Level.ERROR,
         e,
         "Schema fetch for ID=%s GUID=%s failed: %s. Will try again in %d seconds at %s.",
         schemaId.orElse(null),
