@@ -93,6 +93,38 @@ class GenericProduceRecordDeadlineTest {
   }
 
   @Test
+  void shouldAnswerSchemaRegistrysOwnTimeoutDuringALookupAsATimeout() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenThrow(
+            new RuntimeException(new RestClientException("Operation timed out", 500, 50002))
+        );
+
+    var failure = failureOf(producer, false);
+
+    // the same answer as when serializing
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+  }
+
+  @Test
+  void shouldAnswerAtTheDeadlineWhileALookupIsStillBlocked() {
+    // the Schema Registry client looks schemas up under a lock another request can hold
+    var producer = producer(Duration.ofMillis(300));
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenAnswer(invocation -> {
+          Thread.sleep(3_000);
+          return Optional.empty();
+        });
+    var started = System.nanoTime();
+
+    var failure = failureOf(producer, false);
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+    assertTrue(elapsed.toMillis() < 1_500, "took " + elapsed);
+  }
+
+  @Test
   void shouldAnswerATimedOutSerializationAsATimeoutRatherThanABadRequest() {
     var producer = producer(TIMEOUT);
     when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
