@@ -110,7 +110,9 @@ public class CCloudApiRateLimiter {
       Supplier<Uni<T>> attempt
   ) {
     return Uni.createFrom().deferred(() -> {
-      if (acquireBy != null && !Instant.now().isBefore(acquireBy)) {
+      // one read of the clock: a wait that's positive when checked stays positive when used
+      var left = acquireBy == null ? null : Duration.between(Instant.now(), acquireBy);
+      if (left != null && !left.isPositive()) {
         return Uni.createFrom().failure(tooLate);
       }
       if (!enabled) {
@@ -118,10 +120,9 @@ public class CCloudApiRateLimiter {
       }
       var bucket = bucketFor(url);
       var released = new AtomicBoolean();
-      var permit = acquireBy == null
+      var permit = left == null
           ? bucket.acquire()
-          : bucket.acquire()
-              .ifNoItem().after(Duration.between(Instant.now(), acquireBy)).failWith(tooLate);
+          : bucket.acquire().ifNoItem().after(left).failWith(tooLate);
       return permit
           .chain(() -> attempt.get())
           .onTermination().invoke(() -> {
