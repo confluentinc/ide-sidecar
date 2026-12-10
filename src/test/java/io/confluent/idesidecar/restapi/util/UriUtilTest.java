@@ -88,11 +88,13 @@ public class UriUtilTest {
     var slashes = "/".repeat(100_000);
     var repeatedHosts = "//a".repeat(30_000);
     var repeatedParseErrors = "at index 1: //a ".repeat(10_000);
+    var parseErrorLines = "at index 0: a\n".repeat(30_000);
 
     assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
       assertEquals(slashes, UriUtil.redactUrls(slashes));
       assertEquals(repeatedHosts, UriUtil.redactUrls(repeatedHosts));
       assertEquals(repeatedParseErrors, UriUtil.redactUrls(repeatedParseErrors));
+      assertEquals(parseErrorLines, UriUtil.redactUrls(parseErrorLines));
     });
   }
 
