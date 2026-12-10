@@ -74,9 +74,12 @@ public class RecordSerializer {
     } catch (RuntimeException e) {
       // Wrap the exception with key/value information in the exception message.
       var what = isKey ? "key" : "value";
-      // the producer answers and logs a timeout, after the Schema Registry client logged it
+      // the producer answers and logs a timeout or a rate limit, after the Schema Registry
+      // client logged giving up
       Log.logf(
-          GenericProduceRecord.isTimeout(e) ? Logger.Level.DEBUG : Logger.Level.ERROR,
+          GenericProduceRecord.kindOf(e) == GenericProduceRecord.FailureKind.OTHER
+              ? Logger.Level.ERROR
+              : Logger.Level.DEBUG,
           e, "Failed to serialize %s when producing message to topic %s", what, topicName
       );
       throw new RuntimeException(

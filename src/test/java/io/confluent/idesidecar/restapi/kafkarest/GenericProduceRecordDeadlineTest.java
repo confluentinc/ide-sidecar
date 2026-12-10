@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -16,7 +17,9 @@ import io.confluent.idesidecar.restapi.clients.SchemaRegistryClients;
 import io.confluent.idesidecar.restapi.clients.SidecarRestService;
 import io.confluent.idesidecar.restapi.exceptions.ExceptionMappers;
 import io.confluent.idesidecar.restapi.exceptions.ProduceTimeoutException;
+import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.smallrye.mutiny.Uni;
+import jakarta.ws.rs.BadRequestException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.common.errors.ThrottlingQuotaExceededException;
 import org.junit.jupiter.api.Test;
 
 class GenericProduceRecordDeadlineTest {
@@ -103,6 +107,70 @@ class GenericProduceRecordDeadlineTest {
   }
 
   @Test
+  void shouldKeepABadRequestWhenOnlyOneSideTimedOut() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), eq(true)))
+        .thenThrow(new BadRequestException("Failed to parse data: Expected int"));
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), eq(false)))
+        .thenThrow(new RuntimeException(deadlinePassed()));
+
+    var failure = failureOf(producer, false);
+
+    // the key needs fixing either way
+    assertInstanceOf(BadRequestException.class, failure);
+  }
+
+  @Test
+  void shouldAnswerASchemaRegistryRateLimitTheSerdeRewrapsAs429() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    // the serde turns a 429 into this, keeping its message but not its cause
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException(
+            "Failed to serialize value",
+            new ThrottlingQuotaExceededException("Schema Registry asked to retry after 60s")
+        ));
+
+    var failure = failureOf(producer, false);
+
+    assertEquals(429, assertInstanceOf(RestClientException.class, failure).getStatus());
+  }
+
+  @Test
+  void shouldAnswerASchemaRegistryTimeoutTheSerdeRewrapsAsATimeout() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    // the serde turns a 5xx it gave up on into Kafka's own timeout
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException(
+            "Failed to serialize value",
+            new org.apache.kafka.common.errors.TimeoutException(
+                "Service Unavailable", new RestClientException("Service Unavailable", 503, 50301)
+            )
+        ));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+  }
+
+  @Test
+  void shouldNotBlameTheWholeTimeoutForAReadThatTimedOutEarly() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException(new SocketTimeoutException("Read timed out")));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(ProduceTimeoutException.class, failure);
+    assertFalse(failure.getMessage().contains("within"), failure.getMessage());
+  }
+
+  @Test
   void shouldNotSendOnceTheDeadlineHasPassed() {
     var producer = producer(Duration.ofMillis(100));
     when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
@@ -136,6 +204,24 @@ class GenericProduceRecordDeadlineTest {
     var elapsed = Duration.ofNanos(System.nanoTime() - started);
     assertTrue(elapsed.toMillis() < 2_000, "took " + elapsed);
     assertTrue(failure.getMessage().contains("topic"), failure.getMessage());
+  }
+
+  @Test
+  void shouldAnswerKafkasOwnTopicCheckTimeoutAsATimeout() {
+    var producer = new NativeProduceRecord();
+    producer.produceSchemaTimeoutMs = TIMEOUT.toMillis();
+    producer.topicManager = mock(TopicManager.class);
+    when(producer.topicManager.getKafkaTopic(anyString(), anyString(), anyBoolean()))
+        .thenReturn(Uni.createFrom().failure(
+            new org.apache.kafka.common.errors.TimeoutException("Timed out waiting for a node")
+        ));
+
+    // the same 504 as the produce deadline, not Kafka's 408
+    assertThrows(
+        ProduceTimeoutException.class,
+        () -> producer.produce("connection", "cluster", "topic", false, REQUEST)
+            .await().atMost(Duration.ofSeconds(5))
+    );
   }
 
   @Test
