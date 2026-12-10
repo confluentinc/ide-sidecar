@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -404,7 +405,47 @@ class RecordDeserializerSchemaFetchBoundsTest {
 
     var elapsed = Duration.ofNanos(System.nanoTime() - started);
     assertTrue(elapsed.toMillis() < 1_500, "took " + elapsed);
-    assertNotNull(result.errorMessage());
+    // the schema was fetched; decoding timed out
+    assertTrue(result.errorMessage().contains("decoding timed out"), result.errorMessage());
+  }
+
+  @Test
+  void shouldPassOnAnErrorThrownWhileFetching() {
+    var client = clientWhoseFetchThrows(new StackOverflowError());
+    var deserializer = new RecordDeserializer(GENEROUS_TIMEOUT_MS, schemaErrors);
+
+    assertThrows(
+        StackOverflowError.class,
+        () -> deserializer.deserialize(RECORD_WITH_SCHEMA_ID, client, context, false)
+    );
+  }
+
+  @Test
+  void shouldLeaveUrlSecretsOutOfACachedSchemaError() {
+    var client = clientWhoseFetchThrows(
+        new RestClientException("Not found at https://u:p@h/x?token=t", 404, 40403)
+    );
+    var deserializer = new RecordDeserializer(GENEROUS_TIMEOUT_MS, schemaErrors);
+
+    var result = deserializer.deserialize(RECORD_WITH_SCHEMA_ID, client, context, false);
+
+    assertFalse(result.errorMessage().contains("token=t"), result.errorMessage());
+    assertFalse(result.errorMessage().contains("u:p"), result.errorMessage());
+  }
+
+  private static SidecarSchemaRegistryClient clientWhoseFetchThrows(Throwable failure) {
+    var restService = new SidecarRestService("http://localhost:1");
+    restService.configure(Map.of());
+    return new SidecarSchemaRegistryClient(restService, 10, Map.of()) {
+      @Override
+      public io.confluent.kafka.schemaregistry.ParsedSchema getSchemaById(int id)
+          throws IOException, RestClientException {
+        if (failure instanceof RestClientException restClientException) {
+          throw restClientException;
+        }
+        throw (Error) failure;
+      }
+    };
   }
 
   @Test
