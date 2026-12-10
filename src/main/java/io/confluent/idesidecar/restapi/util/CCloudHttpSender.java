@@ -48,22 +48,23 @@ public class CCloudHttpSender {
     // https://github.com/quarkusio/quarkus/blob/3.27.0/docs/src/main/asciidoc/cdi.adoc?plain=1#L228
     var budget = retryPolicy.budget();
     var sendBy = Instant.now().plus(budget);
+    // a request already sent runs to its own timeout, but one that would wait past the budget
+    // for a permit isn't sent at all
+    Supplier<Throwable> budgetSpent = () -> {
+      var message = "Didn't send %s: its %s retry budget ran out while it waited for %s".formatted(
+          UriUtil.withoutQuery(url),
+          TimeUtil.humanReadableDuration(budget),
+          "a rate-limit permit"
+      );
+      Log.error(message);
+      return new TimeoutException(message);
+    };
     retryPolicy.applyRetryWithoutCutoff(url,
         rateLimiter.withPermit(
             url,
+            sendBy,
+            budgetSpent,
             () -> {
-              // a request already sent runs to its own timeout, but one that waited out the
-              // budget for a permit isn't sent at all
-              if (Instant.now().isAfter(sendBy)) {
-                var message = "Didn't send %s: its %s retry budget ran out while it waited for %s"
-                    .formatted(
-                        UriUtil.withoutQuery(url),
-                        TimeUtil.humanReadableDuration(budget),
-                        "a rate-limit permit"
-                    );
-                Log.error(message);
-                return Uni.createFrom().failure(new TimeoutException(message));
-              }
               // record the response inside the attempt, so the bucket's state is updated before
               // the permit is released and the next request reads it
               return Uni.createFrom()

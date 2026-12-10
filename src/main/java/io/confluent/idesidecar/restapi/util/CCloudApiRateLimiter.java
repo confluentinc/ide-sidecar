@@ -7,6 +7,7 @@ import io.vertx.ext.web.client.HttpResponse;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -93,13 +94,34 @@ public class CCloudApiRateLimiter {
    * the bucket's pacing but don't release the permit.
    */
   public <T> Uni<T> withPermit(String url, Supplier<Uni<T>> attempt) {
-    if (!enabled) {
-      return Uni.createFrom().deferred(() -> attempt.get());
-    }
+    return withPermit(url, null, null, attempt);
+  }
+
+  /**
+   * Like {@link #withPermit(String, Supplier)}, but fails with {@code tooLate} instead of waiting
+   * for a permit past {@code acquireBy}. A waiter that gives up hands back its slot, and
+   * {@code attempt} doesn't run.
+   */
+  public <T> Uni<T> withPermit(
+      String url,
+      Instant acquireBy,
+      Supplier<Throwable> tooLate,
+      Supplier<Uni<T>> attempt
+  ) {
     return Uni.createFrom().deferred(() -> {
+      if (acquireBy != null && !Instant.now().isBefore(acquireBy)) {
+        return Uni.createFrom().failure(tooLate);
+      }
+      if (!enabled) {
+        return attempt.get();
+      }
       var bucket = bucketFor(url);
       var released = new AtomicBoolean();
-      return bucket.acquire()
+      var permit = acquireBy == null
+          ? bucket.acquire()
+          : bucket.acquire()
+              .ifNoItem().after(Duration.between(Instant.now(), acquireBy)).failWith(tooLate);
+      return permit
           .chain(() -> attempt.get())
           .onTermination().invoke(() -> {
             if (released.compareAndSet(false, true)) {
@@ -129,7 +151,7 @@ public class CCloudApiRateLimiter {
     if (!enabled) {
       return;
     }
-    bucketFor(url).recordResponse(response);
+    bucketFor(url).recordResponse(response, maxRateLimitedPauseMs / 1000.0);
   }
 
   /**
@@ -297,11 +319,19 @@ public class CCloudApiRateLimiter {
       cancelled.keySet().removeIf(slot -> slot - now < 0);
     }
 
-    void recordResponse(HttpResponse<?> response) {
+    void recordResponse(HttpResponse<?> response, double maxPauseSeconds) {
       var state = RateLimitState.fromHeaders(response);
-      if (state != null) {
-        update(normalizeReset(state));
+      if (state == null) {
+        return;
       }
+      state = normalizeReset(state);
+      // an exhausted budget pauses the endpoint until Reset, capped as a 429's Retry-After is
+      if (state.remaining() <= 0 && state.resetSeconds() > maxPauseSeconds) {
+        state = new RateLimitState(
+            state.limit(), state.remaining(), maxPauseSeconds, state.receivedAtNanos()
+        );
+      }
+      update(state);
     }
 
     void recordRateLimitedResponse(HttpResponse<?> response, double maxPauseSeconds) {
