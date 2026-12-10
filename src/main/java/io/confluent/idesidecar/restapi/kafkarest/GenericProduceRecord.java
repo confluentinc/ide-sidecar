@@ -26,7 +26,10 @@ import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
@@ -41,6 +44,13 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public abstract class GenericProduceRecord {
 
   private static final int TOO_MANY_REQUESTS = 429;
+
+  private static final int INTERNAL_SERVER_ERROR = 500;
+
+  /**
+   * Schema Registry's error codes for its own operation and forwarding timeouts, sent with 500.
+   */
+  private static final Set<Integer> SCHEMA_REGISTRY_TIMEOUT_CODES = Set.of(50002, 50003);
 
   private static final Pattern ERROR_CODE_SUFFIX = Pattern.compile("; error code: (-?\\d+)$");
 
@@ -152,13 +162,17 @@ public abstract class GenericProduceRecord {
   }
 
   /**
-   * {@code uni}, with a timeout answered as a {@link ProduceTimeoutException} (504) and Schema
-   * Registry's rate limit as a 429, rather than as a bad request or a server error.
+   * {@code uni}, with a timeout answered as a {@link ProduceTimeoutException} (504), and Schema
+   * Registry's rate limit and server error as a 429 and a 500, rather than as a bad request.
    */
   protected <T> Uni<T> answeringTimeouts(ProduceContext c, Uni<T> uni) {
     return uni
         .onFailure(f -> !(f instanceof ProduceTimeoutException) && kindOf(f) != FailureKind.OTHER)
-        .transform(f -> kindOf(f) == FailureKind.TIMEOUT ? timedOut(c, f) : rateLimited(c, f));
+        .transform(f -> switch (kindOf(f)) {
+          case TIMEOUT -> timedOut(c, f);
+          case RATE_LIMITED -> rateLimited(c, f);
+          default -> serverError(c, f);
+        });
   }
 
   /**
@@ -191,22 +205,54 @@ public abstract class GenericProduceRecord {
    * already logged giving up on at ERROR (the serde drops the cause it could be matched by).
    */
   private Throwable rateLimited(ProduceContext c, Throwable failure) {
-    var detail = UriUtil.redactUrls(first(failure, FailureKind.RATE_LIMITED).getMessage());
-    // keep Schema Registry's error code, which RestClientException appends again
-    var errorCode = detail == null ? null : ERROR_CODE_SUFFIX.matcher(detail);
-    var code = errorCode != null && errorCode.find()
-        ? Integer.parseInt(errorCode.group(1))
-        : TOO_MANY_REQUESTS;
-    var message = "Schema Registry rate-limited producing to topic %s: %s".formatted(
-        c.topicName(), errorCode == null ? null : errorCode.replaceFirst("")
+    var answer = schemaRegistryError(
+        "Schema Registry rate-limited producing to topic " + c.topicName(),
+        first(failure, FailureKind.RATE_LIMITED),
+        TOO_MANY_REQUESTS
     );
-    Log.debug(message, failure);
-    return new RestClientException(message, TOO_MANY_REQUESTS, code);
+    Log.debug(answer.getMessage(), failure);
+    return answer;
+  }
+
+  /**
+   * The 500 for {@code failure}, a Schema Registry server error, logged once: at DEBUG when
+   * {@link SidecarRestService} already logged giving up on it at ERROR.
+   */
+  private Throwable serverError(ProduceContext c, Throwable failure) {
+    var answer = schemaRegistryError(
+        "Schema Registry failed producing to topic " + c.topicName(),
+        first(failure, FailureKind.SERVER_ERROR),
+        INTERNAL_SERVER_ERROR
+    );
+    if (SidecarRestService.loggedGivingUp(failure)) {
+      Log.debug(answer.getMessage(), failure);
+    } else {
+      Log.error(answer.getMessage(), failure);
+    }
+    return answer;
+  }
+
+  /**
+   * A {@code status} answer naming {@code what} happened, with {@code source}'s message and
+   * Schema Registry's error code from its end, or {@code status} if it has none.
+   */
+  private static RestClientException schemaRegistryError(
+      String what,
+      Throwable source,
+      int status
+  ) {
+    var detail = Objects.toString(source.getMessage(), "");
+    // match before redacting, which can take a URL's query up to the suffix
+    var suffix = ERROR_CODE_SUFFIX.matcher(detail);
+    var code = suffix.find() ? Integer.parseInt(suffix.group(1)) : status;
+    // RestClientException appends the error code again
+    var message = what + ": " + UriUtil.redactUrls(suffix.replaceFirst(""));
+    return new RestClientException(message, status, code);
   }
 
   /**
    * The part of {@code failure} of {@code kind}: the first such cause of a composite, the rate
-   * limit it wraps, or else {@code failure} itself.
+   * limit or server error it wraps, or else {@code failure} itself.
    */
   private static Throwable first(Throwable failure, FailureKind kind) {
     if (failure instanceof CompositeException composite) {
@@ -216,12 +262,13 @@ public abstract class GenericProduceRecord {
           .map(cause -> first(cause, kind))
           .orElse(failure);
     }
-    if (kind != FailureKind.RATE_LIMITED) {
+    if (kind == FailureKind.TIMEOUT) {
       return failure;
     }
     var cause = failure;
     for (int depth = 0; cause != null && depth < 32; cause = cause.getCause(), depth++) {
-      if (cause instanceof ThrottlingQuotaExceededException) {
+      if (kind == FailureKind.RATE_LIMITED && cause instanceof ThrottlingQuotaExceededException
+          || kind == FailureKind.SERVER_ERROR && cause instanceof RestClientException) {
         return cause;
       }
     }
@@ -349,19 +396,19 @@ public abstract class GenericProduceRecord {
           }
           if (t instanceof CompositeException e) {
             return Uni.createFrom().failure(new BadRequestException(
-                "Failed to serialize both key and value: %s".formatted(
+                "Failed to serialize both key and value: %s".formatted(UriUtil.redactUrls(
                     e
                         .getCauses()
                         .stream()
                         .map(ExceptionUtil::unwrapWithCombinedMessage)
                         .map(Throwable::getMessage)
                         .collect(Collectors.joining(", "))
-                ), e)
+                )), e)
             );
           } else {
             var rootCause = unwrapWithCombinedMessage(t);
             return Uni.createFrom().failure(
-                new BadRequestException(rootCause.getMessage(), rootCause)
+                new BadRequestException(UriUtil.redactUrls(rootCause.getMessage()), rootCause)
             );
           }
         });
@@ -377,6 +424,8 @@ public abstract class GenericProduceRecord {
     TIMEOUT,
     /** Schema Registry's 429, as the serde rewraps it: 429. */
     RATE_LIMITED,
+    /** Schema Registry's 500 that isn't a timeout, as the serde rewraps it: 500. */
+    SERVER_ERROR,
     /** Anything else, such as data that doesn't parse. */
     OTHER
   }
@@ -390,18 +439,23 @@ public abstract class GenericProduceRecord {
       // a bad request can wrap a composite, whose cause is only its first failure
       if (failure instanceof CompositeException composite) {
         var kinds = composite.getCauses().stream().map(GenericProduceRecord::kindOf).toList();
-        if (kinds.contains(FailureKind.OTHER)) {
-          return FailureKind.OTHER;
+        for (var kind : List.of(FailureKind.OTHER, FailureKind.SERVER_ERROR, FailureKind.TIMEOUT)) {
+          if (kinds.contains(kind)) {
+            return kind;
+          }
         }
-        return kinds.contains(FailureKind.TIMEOUT) ? FailureKind.TIMEOUT : FailureKind.RATE_LIMITED;
+        return FailureKind.RATE_LIMITED;
       }
       if (failure instanceof SocketTimeoutException || failure instanceof TimeoutException) {
         return FailureKind.TIMEOUT;
       }
       if (failure instanceof org.apache.kafka.common.errors.TimeoutException) {
-        // the serde turns Schema Registry's 500 into this too
-        return failure.getCause() instanceof RestClientException error && error.getStatus() == 500
-            ? FailureKind.OTHER
+        // the serde turns Schema Registry's 500 into this too, a timeout only when it's Schema
+        // Registry's own or its body was cut off at the deadline
+        return failure.getCause() instanceof RestClientException error
+            && error.getStatus() == INTERNAL_SERVER_ERROR
+            && !timedOut(error)
+            ? FailureKind.SERVER_ERROR
             : FailureKind.TIMEOUT;
       }
       if (failure instanceof ThrottlingQuotaExceededException) {
@@ -409,6 +463,15 @@ public abstract class GenericProduceRecord {
       }
     }
     return FailureKind.OTHER;
+  }
+
+  /**
+   * Whether Schema Registry's 500 {@code error} is a timeout: its own operation or forwarding
+   * timeout, or a response whose body the deadline cut off.
+   */
+  private static boolean timedOut(RestClientException error) {
+    return SCHEMA_REGISTRY_TIMEOUT_CODES.contains(error.getErrorCode())
+        || Arrays.stream(error.getSuppressed()).anyMatch(SocketTimeoutException.class::isInstance);
   }
 
   /**

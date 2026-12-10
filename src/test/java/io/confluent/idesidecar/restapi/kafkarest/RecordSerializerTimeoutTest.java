@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import io.confluent.idesidecar.restapi.clients.ClientConfigurator;
 import io.confluent.idesidecar.restapi.testutil.LogCapture;
+import io.confluent.idesidecar.restapi.testutil.SchemaRegistryGiveUps;
 import io.confluent.kafka.schemaregistry.client.SchemaRegistryClient;
 import java.net.SocketTimeoutException;
 import java.util.List;
@@ -37,6 +38,25 @@ class RecordSerializerTimeoutTest {
 
       // the deadline's give-up is already logged at ERROR, and the producer answers a timeout
       assertTrue(GenericProduceRecord.isTimeout(thrown), thrown.toString());
+      assertEquals(List.of(), logs.messagesAtLeast(Level.SEVERE));
+    }
+  }
+
+  @Test
+  void shouldNotLogAGiveUpTheSchemaRegistryClientLoggedAtErrorAgain() throws Exception {
+    var serializer = new RecordSerializer();
+    serializer.clientConfigurator = mock(ClientConfigurator.class);
+    when(serializer.clientConfigurator.getSerdeConfigs(any(), anyBoolean()))
+        .thenThrow(new RuntimeException(SchemaRegistryGiveUps.loggedGiveUp()));
+
+    try (var logs = LogCapture.of(RecordSerializer.class)) {
+      assertThrows(
+          RuntimeException.class,
+          () -> serializer.serialize(
+              mock(SchemaRegistryClient.class), Optional.empty(), "topic", "data", false
+          )
+      );
+
       assertEquals(List.of(), logs.messagesAtLeast(Level.SEVERE));
     }
   }
