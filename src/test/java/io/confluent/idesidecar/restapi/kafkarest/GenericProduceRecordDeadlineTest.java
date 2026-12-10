@@ -123,6 +123,41 @@ class GenericProduceRecordDeadlineTest {
   }
 
   @Test
+  void shouldKeepABadRequestWhenTheOtherSideTimedOutFirst() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), eq(true)))
+        .thenThrow(new RuntimeException(deadlinePassed()));
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), eq(false)))
+        .thenThrow(new BadRequestException("Failed to parse data: Expected int"));
+
+    var failure = failureOf(producer, false);
+
+    assertInstanceOf(BadRequestException.class, failure);
+  }
+
+  @Test
+  void shouldNotAnswerASchemaRegistryServerErrorTheSerdeRewrapsAsATimeout() {
+    var producer = producer(TIMEOUT);
+    when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
+        .thenReturn(Optional.empty());
+    // the serde turns a 500, as well as a 408, 503 or 504, into Kafka's own timeout
+    when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException(
+            "Failed to serialize value",
+            new org.apache.kafka.common.errors.TimeoutException(
+                "Internal Server Error",
+                new RestClientException("Internal Server Error", 500, 50001)
+            )
+        ));
+
+    var failure = failureOf(producer, false);
+
+    assertFalse(failure instanceof ProduceTimeoutException, failure.toString());
+  }
+
+  @Test
   void shouldAnswerASchemaRegistryRateLimitTheSerdeRewrapsAs429() {
     var producer = producer(TIMEOUT);
     when(producer.schemaManager.getSchema(any(), anyString(), any(), anyBoolean()))
@@ -131,12 +166,22 @@ class GenericProduceRecordDeadlineTest {
     when(producer.recordSerializer.serialize(any(), any(), anyString(), any(), anyBoolean()))
         .thenThrow(new RuntimeException(
             "Failed to serialize value",
-            new ThrottlingQuotaExceededException("Schema Registry asked to retry after 60s")
+            new ThrottlingQuotaExceededException(
+                "Schema Registry asked to retry after 60s, but retries ran out: Too Many Requests;"
+                    + " error code: 42901"
+            )
         ));
 
     var failure = failureOf(producer, false);
 
-    assertEquals(429, assertInstanceOf(RestClientException.class, failure).getStatus());
+    var tooManyRequests = assertInstanceOf(RestClientException.class, failure);
+    assertEquals(429, tooManyRequests.getStatus());
+    assertEquals(42901, tooManyRequests.getErrorCode());
+    assertEquals(
+        "Schema Registry rate-limited producing to topic topic: Schema Registry asked to retry"
+            + " after 60s, but retries ran out: Too Many Requests; error code: 42901",
+        tooManyRequests.getMessage()
+    );
   }
 
   @Test
