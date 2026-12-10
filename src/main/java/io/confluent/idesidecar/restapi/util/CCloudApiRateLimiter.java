@@ -7,11 +7,15 @@ import io.vertx.ext.web.client.HttpResponse;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
@@ -33,6 +37,17 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 @ApplicationScoped
 @RegisterForReflection
 public class CCloudApiRateLimiter {
+
+  /**
+   * The longest a 429 pauses its endpoint for: the retry budget, since every request gives up
+   * once that has passed. The pause applies to every later request to that endpoint, so an
+   * hours-long {@code Retry-After} shouldn't stall them all.
+   */
+  @ConfigProperty(
+      name = "ide-sidecar.connections.ccloud.rate-limit.retry.max-total-ms",
+      defaultValue = "40000"
+  )
+  long maxRateLimitedPauseMs = 40_000;
 
   private final boolean enabled;
   private final int defaultPermitsPerSecond;
@@ -73,12 +88,57 @@ public class CCloudApiRateLimiter {
   }
 
   /**
-   * Acquire a single rate-limit permit from the bucket for {@code url}. Returns immediately if
-   * throughput is safe, or returns a {@link Uni} that completes after the necessary delay.
-   * Callers must follow each {@link #acquire} with exactly one of {@link #recordResponse},
-   * {@link #recordRateLimitedResponse}, or {@link #notifyRequestCompleted} for the same URL.
+   * Run {@code attempt} under a permit from {@code url}'s bucket. The permit is taken when the
+   * returned {@link Uni} is subscribed, so each retry takes its own and re-reads the bucket, and
+   * it's released exactly once when the attempt ends: with an item, a failure, or a cancellation.
+   * Feed responses to {@link #recordResponse} or {@link #recordRateLimitedResponse}, which update
+   * the bucket's pacing but don't release the permit.
    */
-  public Uni<Void> acquire(String url) {
+  public <T> Uni<T> withPermit(String url, Supplier<Uni<T>> attempt) {
+    return withPermit(url, null, null, attempt);
+  }
+
+  /**
+   * Like {@link #withPermit(String, Supplier)}, but fails with {@code tooLate} instead of waiting
+   * for a permit past {@code acquireBy}. A waiter that gives up hands back its slot, and
+   * {@code attempt} doesn't run.
+   */
+  public <T> Uni<T> withPermit(
+      String url,
+      Instant acquireBy,
+      Supplier<Throwable> tooLate,
+      Supplier<Uni<T>> attempt
+  ) {
+    return Uni.createFrom().deferred(() -> {
+      // one read of the clock: a wait that's positive when checked stays positive when used
+      var left = acquireBy == null ? null : Duration.between(Instant.now(), acquireBy);
+      if (left != null && !left.isPositive()) {
+        return Uni.createFrom().failure(tooLate);
+      }
+      if (!enabled) {
+        return attempt.get();
+      }
+      var bucket = bucketFor(url);
+      var released = new AtomicBoolean();
+      var permit = left == null
+          ? bucket.acquire()
+          : bucket.acquire().ifNoItem().after(left).failWith(tooLate);
+      return permit
+          .chain(() -> attempt.get())
+          .onTermination().invoke(() -> {
+            if (released.compareAndSet(false, true)) {
+              bucket.notifyRequestCompleted();
+            }
+          });
+    });
+  }
+
+  /**
+   * Acquire a single rate-limit permit from the bucket for {@code url}, right away rather than on
+   * subscription. Each call must be followed by exactly one {@link #notifyRequestCompleted};
+   * request code uses {@link #withPermit}, which does both.
+   */
+  Uni<Void> acquire(String url) {
     if (!enabled) {
       return Uni.createFrom().voidItem();
     }
@@ -87,13 +147,13 @@ public class CCloudApiRateLimiter {
 
   /**
    * Record a successful HTTP response: parse {@code X-RateLimit-*} headers if present and feed
-   * them to the matching bucket; otherwise just release the inflight permit.
+   * them to the matching bucket.
    */
   public void recordResponse(String url, HttpResponse<?> response) {
     if (!enabled) {
       return;
     }
-    bucketFor(url).recordResponse(response);
+    bucketFor(url).recordResponse(response, maxRateLimitedPauseMs / 1000.0);
   }
 
   /**
@@ -104,18 +164,25 @@ public class CCloudApiRateLimiter {
     if (!enabled) {
       return;
     }
-    bucketFor(url).recordRateLimitedResponse(response);
+    bucketFor(url).recordRateLimitedResponse(response, maxRateLimitedPauseMs / 1000.0);
   }
 
   /**
-   * Release the inflight permit for {@code url}'s bucket without updating its state. Use when a
-   * request fails before any response headers are available (network error, etc.).
+   * Release a permit taken with {@link #acquire}.
    */
-  public void notifyRequestCompleted(String url) {
+  void notifyRequestCompleted(String url) {
     if (!enabled) {
       return;
     }
     bucketFor(url).notifyRequestCompleted();
+  }
+
+  /**
+   * The number of permits currently taken from {@code url}'s bucket.
+   */
+  int inflight(String url) {
+    var bucket = buckets.get(bucketKey(url));
+    return bucket == null ? 0 : bucket.inflight.get();
   }
 
   /** Returns the latest observed state for {@code url}'s bucket, or null if none yet. */
@@ -190,6 +257,8 @@ public class CCloudApiRateLimiter {
     private final AtomicReference<RateLimitState> latestState = new AtomicReference<>(null);
     private final AtomicInteger inflight = new AtomicInteger(0);
     private final AtomicLong lastAdmitNanos = new AtomicLong(0);
+    // reservations whose waiters gave up, each mapped to the slot before it
+    private final Map<Long, Long> cancelled = new ConcurrentHashMap<>();
     private final AtomicBoolean wasExhausted = new AtomicBoolean(false);
 
     Bucket(String key, int defaultPermitsPerSecond) {
@@ -200,10 +269,15 @@ public class CCloudApiRateLimiter {
     Uni<Void> acquire() {
       long now = System.nanoTime();
       long minIntervalNanos = computeMinIntervalNanos(now);
+      var pauseEnd = pauseEndNanos();
 
       while (true) {
         long lastAdmit = lastAdmitNanos.get();
-        long target = Math.max(now, lastAdmit + minIntervalNanos);
+        // behind a 429, everyone waits for the pause to end and then goes at the default rate,
+        // instead of each waiting a whole pause after the one before
+        long target = pauseEnd.isPresent()
+            ? Math.max(now, Math.max(pauseEnd.getAsLong(), lastAdmit + defaultIntervalNanos()))
+            : Math.max(now, lastAdmit + minIntervalNanos);
         if (lastAdmitNanos.compareAndSet(lastAdmit, target)) {
           inflight.incrementAndGet();
           long waitNanos = target - now;
@@ -215,26 +289,58 @@ public class CCloudApiRateLimiter {
               "Rate limiter %s: waiting %dms for permit (inflight=%d)",
               key, (Object) waitMs, (Object) inflight.get()
           );
+          var reserved = target;
           return Uni.createFrom().voidItem()
-              .onItem().delayIt().by(Duration.ofMillis(waitMs));
+              .onItem().delayIt().by(Duration.ofMillis(waitMs))
+              .onCancellation().invoke(() -> release(reserved, lastAdmit));
         }
       }
     }
 
-    void recordResponse(HttpResponse<?> response) {
-      var state = RateLimitState.fromHeaders(response);
-      if (state != null) {
-        update(normalizeReset(state));
-      } else {
-        notifyRequestCompleted();
+    /**
+     * Hand back the slot reserved at {@code reserved} by a waiter that gave up. Slots at the end
+     * of the line go back whatever order their waiters gave up in; a slot with a live waiter
+     * behind it stays taken until that waiter gives up too. Synchronized so two releasers can't
+     * both unwind through one cancelled slot: one that a new waiter has since reserved again
+     * would be handed out twice.
+     */
+    private synchronized void release(long reserved, long before) {
+      cancelled.put(reserved, before);
+      while (true) {
+        long last = lastAdmitNanos.get();
+        var previous = cancelled.get(last);
+        if (previous == null) {
+          break;
+        }
+        if (lastAdmitNanos.compareAndSet(last, previous)) {
+          cancelled.remove(last);
+        }
       }
+      // a slot already past can't hold anyone up
+      long now = System.nanoTime();
+      cancelled.keySet().removeIf(slot -> slot - now < 0);
     }
 
-    void recordRateLimitedResponse(HttpResponse<?> response) {
+    void recordResponse(HttpResponse<?> response, double maxPauseSeconds) {
+      var state = RateLimitState.fromHeaders(response);
+      if (state == null) {
+        return;
+      }
+      state = normalizeReset(state);
+      // an exhausted budget pauses the endpoint until Reset, capped as a 429's Retry-After is
+      if (state.remaining() <= 0 && state.resetSeconds() > maxPauseSeconds) {
+        state = new RateLimitState(
+            state.limit(), state.remaining(), maxPauseSeconds, state.receivedAtNanos()
+        );
+      }
+      update(state);
+    }
+
+    void recordRateLimitedResponse(HttpResponse<?> response, double maxPauseSeconds) {
       int retryAfter = RateLimitState.parseRetryAfterHeader(response);
       update(new RateLimitState(
           -1, 0,
-          retryAfter > 0 ? retryAfter : 1.0,
+          retryAfter >= 0 ? Math.min(retryAfter, maxPauseSeconds) : 1.0,
           System.nanoTime()
       ));
     }
@@ -244,7 +350,6 @@ public class CCloudApiRateLimiter {
     }
 
     private void update(RateLimitState state) {
-      inflight.decrementAndGet();
       latestState.getAndUpdate(current ->
           current == null || state.receivedAtNanos() >= current.receivedAtNanos()
               ? state
@@ -279,6 +384,24 @@ public class CCloudApiRateLimiter {
           key, raw.resetSeconds(), relative
       );
       return new RateLimitState(raw.limit(), raw.remaining(), relative, raw.receivedAtNanos());
+    }
+
+    /**
+     * When the pause after a 429 or an exhausted budget ends, if the bucket is exhausted. Not a
+     * sentinel, since {@link System#nanoTime} can be negative.
+     */
+    private OptionalLong pauseEndNanos() {
+      var state = latestState.get();
+      if (state == null || state.remaining() > 0) {
+        return OptionalLong.empty();
+      }
+      return OptionalLong.of(
+          state.receivedAtNanos() + (long) (state.resetSeconds() * NANOS_PER_SECOND)
+      );
+    }
+
+    private long defaultIntervalNanos() {
+      return (long) (NANOS_PER_SECOND / defaultPermitsPerSecond);
     }
 
     private long computeMinIntervalNanos(long now) {
