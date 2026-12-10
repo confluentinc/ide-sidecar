@@ -25,15 +25,6 @@ public class UriUtil {
   private static final String INVALID_URI = "Invalid URI: ";
 
   /**
-   * User info: everything after {@code //} up to the last {@code @} before whitespace, a query or
-   * a fragment, since a malformed password can hold a {@code /}, but an {@code @} in a query or
-   * fragment (an email address) isn't user info. A raw {@code ?} or {@code #} in a password isn't
-   * valid, so the part of the password before it shows. A path with an {@code @} loses its host
-   * too, which costs detail, never a secret.
-   */
-  private static final Pattern USER_INFO = Pattern.compile("(?<=//)[^\\s\"<>?#]*@");
-
-  /**
    * The query or fragment of a URL a URI parse error quotes, to the end of the line, since a
    * malformed one can contain spaces.
    */
@@ -56,9 +47,47 @@ public class UriUtil {
     if (text == null) {
       return null;
     }
-    var redacted = USER_INFO.matcher(text).replaceAll("");
+    var redacted = withoutUserInfo(text);
     redacted = PARSE_ERROR_QUERY.matcher(redacted).replaceAll("$1$2<redacted>");
     return QUERY_OR_FRAGMENT.matcher(redacted).replaceAll("$1<redacted>");
+  }
+
+  /**
+   * {@code text} without the user info of each URL: everything after {@code //} up to the last
+   * {@code @} before whitespace, a quote, an angle bracket, a query or a fragment, since a malformed
+   * password can hold a {@code /} or an {@code @}, but an {@code @} in a query or fragment (an email
+   * address) isn't user info. A raw {@code ?} or {@code #} in a password isn't valid, so the part
+   * of the password before it shows. A path with an {@code @} loses its host too, which costs
+   * detail, never a secret. A single scan, since a regex that retries at each {@code //} in a long
+   * run of slashes takes quadratic time.
+   */
+  private static String withoutUserInfo(String text) {
+    var result = new StringBuilder();
+    int copied = 0;
+    for (int from = text.indexOf("//"); from >= 0; ) {
+      int start = from + 2;
+      int end = start;
+      int lastAt = -1;
+      for (; end < text.length() && !endsUserInfo(text.charAt(end)); end++) {
+        if (text.charAt(end) == '@') {
+          lastAt = end;
+        }
+      }
+      if (lastAt >= 0) {
+        result.append(text, copied, start);
+        copied = lastAt + 1;
+      }
+      // a later // in the same run can't reach an @ this one didn't
+      from = text.indexOf("//", Math.max(end, from + 1));
+    }
+    return copied == 0 ? text : result.append(text, copied, text.length()).toString();
+  }
+
+  private static boolean endsUserInfo(char c) {
+    return switch (c) {
+      case ' ', '\t', '\n', '\u000B', '\f', '\r', '"', '<', '>', '?', '#' -> true;
+      default -> false;
+    };
   }
 
   /**
