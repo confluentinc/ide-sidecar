@@ -4,10 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import io.confluent.idesidecar.restapi.clients.RetryAfterException;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
+import io.confluent.idesidecar.restapi.testutil.SchemaRegistryGiveUps;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import java.net.ConnectException;
 import java.time.Duration;
 import java.util.List;
+import java.util.logging.Level;
 import org.junit.jupiter.api.Test;
 
 class DirectConnectionStateTest {
@@ -63,5 +66,25 @@ class DirectConnectionStateTest {
       assertFalse(message.contains("se/cret") || message.contains("token"), message);
     }
     assertEquals("Unable to reach the Schema Registry URL https://sr.example:8081/x", unreachable);
+  }
+
+  @Test
+  void aFailedStatusCheckShouldNotLogAGiveUpAtErrorAgain() throws Exception {
+    var givenUp = SchemaRegistryGiveUps.loggedGiveUp();
+
+    try (var logs = LogCapture.of(DirectConnectionState.class)) {
+      DirectConnectionState.logSchemaRegistryStatusFailure(givenUp);
+
+      assertEquals(List.of(), logs.messagesAtLeast(Level.SEVERE));
+    }
+  }
+
+  @Test
+  void aFailedStatusCheckShouldLogOtherFailuresAtError() {
+    try (var logs = LogCapture.of(DirectConnectionState.class)) {
+      DirectConnectionState.logSchemaRegistryStatusFailure(new IllegalStateException("broken"));
+
+      assertEquals(1, logs.messagesAtLeast(Level.SEVERE).size());
+    }
   }
 }

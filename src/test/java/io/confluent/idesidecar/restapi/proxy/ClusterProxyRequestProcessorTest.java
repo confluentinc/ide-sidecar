@@ -18,6 +18,8 @@ import io.confluent.idesidecar.restapi.models.ClusterType;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
 import io.confluent.idesidecar.restapi.processors.Processor;
 import io.confluent.idesidecar.restapi.proxy.clusters.ClusterProxyContext;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
+import io.confluent.idesidecar.restapi.testutil.SchemaRegistryGiveUps;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.vertx.core.Future;
@@ -30,6 +32,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -125,6 +128,17 @@ class ClusterProxyRequestProcessorTest {
 
     assertEquals(404, context.getProxyResponseStatusCode());
     assertNull(context.getProxyResponseHeaders().get("Retry-After"));
+  }
+
+  @Test
+  void shouldNotLogAGiveUpAtErrorAgain() throws Exception {
+    failWith(SchemaRegistryGiveUps.loggedGiveUp());
+
+    try (var logs = LogCapture.of(ClusterProxyRequestProcessor.class)) {
+      failureOf(processor.process(directSchemaRegistryContext()));
+
+      assertEquals(List.of(), logs.messagesAtLeast(Level.SEVERE));
+    }
   }
 
   private void failWith(Exception e) throws Exception {
