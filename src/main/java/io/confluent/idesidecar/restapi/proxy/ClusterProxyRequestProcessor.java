@@ -140,7 +140,8 @@ public class ClusterProxyRequestProcessor extends
           Buffer.buffer(
               Json.createObjectBuilder()
                   .add("error_code", e.getErrorCode())
-                  .add("message", e.getMessage())
+                  // the extension shows this, and the log filter doesn't reach it
+                  .add("message", UriUtil.redactUrls(e.getMessage()))
                   .build()
                   .toString()
           )
