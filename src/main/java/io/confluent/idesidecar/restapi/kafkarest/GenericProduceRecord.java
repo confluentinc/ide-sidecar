@@ -30,6 +30,7 @@ import java.util.Date;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.errors.ThrottlingQuotaExceededException;
@@ -40,6 +41,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public abstract class GenericProduceRecord {
 
   private static final int TOO_MANY_REQUESTS = 429;
+
+  private static final Pattern ERROR_CODE_SUFFIX = Pattern.compile("; error code: (-?\\d+)$");
 
   /**
    * How long one produce request may take before it's sent: checking the topic, looking up its
@@ -164,8 +167,10 @@ public abstract class GenericProduceRecord {
    */
   private Throwable timedOut(ProduceContext c, Throwable failure) {
     var timeout = first(failure, FailureKind.TIMEOUT);
-    // a read can time out, or the retries run out, before the deadline does
+    // a read can time out, or the retries run out, before the deadline does, and a send that
+    // started in time runs to Kafka's own timeouts
     var what = Instant.now().isBefore(c.deadline())
+        || ExceptionUtil.unwrap(timeout) instanceof org.apache.kafka.common.errors.TimeoutException
         ? "timed out"
         : "didn't finish within " + TimeUtil.humanReadableDuration(
             Duration.ofMillis(produceSchemaTimeoutMs)
@@ -186,12 +191,17 @@ public abstract class GenericProduceRecord {
    * already logged giving up on at ERROR (the serde drops the cause it could be matched by).
    */
   private Throwable rateLimited(ProduceContext c, Throwable failure) {
+    var detail = UriUtil.redactUrls(first(failure, FailureKind.RATE_LIMITED).getMessage());
+    // keep Schema Registry's error code, which RestClientException appends again
+    var errorCode = detail == null ? null : ERROR_CODE_SUFFIX.matcher(detail);
+    var code = errorCode != null && errorCode.find()
+        ? Integer.parseInt(errorCode.group(1))
+        : TOO_MANY_REQUESTS;
     var message = "Schema Registry rate-limited producing to topic %s: %s".formatted(
-        c.topicName(),
-        UriUtil.redactUrls(first(failure, FailureKind.RATE_LIMITED).getMessage())
+        c.topicName(), errorCode == null ? null : errorCode.replaceFirst("")
     );
     Log.debug(message, failure);
-    return new RestClientException(message, TOO_MANY_REQUESTS, TOO_MANY_REQUESTS);
+    return new RestClientException(message, TOO_MANY_REQUESTS, code);
   }
 
   /**
@@ -206,8 +216,12 @@ public abstract class GenericProduceRecord {
           .map(cause -> first(cause, kind))
           .orElse(failure);
     }
-    for (var cause = failure; cause != null; cause = cause.getCause()) {
-      if (kind == FailureKind.RATE_LIMITED && cause instanceof ThrottlingQuotaExceededException) {
+    if (kind != FailureKind.RATE_LIMITED) {
+      return failure;
+    }
+    var cause = failure;
+    for (int depth = 0; cause != null && depth < 32; cause = cause.getCause(), depth++) {
+      if (cause instanceof ThrottlingQuotaExceededException) {
         return cause;
       }
     }
@@ -372,18 +386,23 @@ public abstract class GenericProduceRecord {
    * neither a timeout nor a rate limit wins, since the request needs fixing either way.
    */
   static FailureKind kindOf(Throwable failure) {
-    if (failure instanceof CompositeException composite) {
-      var kinds = composite.getCauses().stream().map(GenericProduceRecord::kindOf).toList();
-      if (kinds.contains(FailureKind.OTHER)) {
-        return FailureKind.OTHER;
-      }
-      return kinds.contains(FailureKind.TIMEOUT) ? FailureKind.TIMEOUT : FailureKind.RATE_LIMITED;
-    }
     for (int depth = 0; failure != null && depth < 32; failure = failure.getCause(), depth++) {
-      if (failure instanceof SocketTimeoutException
-          || failure instanceof TimeoutException
-          || failure instanceof org.apache.kafka.common.errors.TimeoutException) {
+      // a bad request can wrap a composite, whose cause is only its first failure
+      if (failure instanceof CompositeException composite) {
+        var kinds = composite.getCauses().stream().map(GenericProduceRecord::kindOf).toList();
+        if (kinds.contains(FailureKind.OTHER)) {
+          return FailureKind.OTHER;
+        }
+        return kinds.contains(FailureKind.TIMEOUT) ? FailureKind.TIMEOUT : FailureKind.RATE_LIMITED;
+      }
+      if (failure instanceof SocketTimeoutException || failure instanceof TimeoutException) {
         return FailureKind.TIMEOUT;
+      }
+      if (failure instanceof org.apache.kafka.common.errors.TimeoutException) {
+        // the serde turns Schema Registry's 500 into this too
+        return failure.getCause() instanceof RestClientException error && error.getStatus() == 500
+            ? FailureKind.OTHER
+            : FailureKind.TIMEOUT;
       }
       if (failure instanceof ThrottlingQuotaExceededException) {
         return FailureKind.RATE_LIMITED;
