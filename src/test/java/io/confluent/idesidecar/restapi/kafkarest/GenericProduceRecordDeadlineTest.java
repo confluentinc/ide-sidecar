@@ -399,6 +399,19 @@ class GenericProduceRecordDeadlineTest {
   }
 
   @Test
+  void aSchemaRegistryErrorShouldAnswerWithoutTheUrlSecretsItQuotes() {
+    // a gateway's non-JSON body lands in the message verbatim
+    var response = new ExceptionMappers().mapRestClientException(new RestClientException(
+        "Unable to parse error message from schema registry: '(GET https://u:p@h/x?token=t)'",
+        404, 40403
+    ));
+
+    var body = response.getEntity().toString();
+    assertFalse(body.contains("token=t"), body);
+    assertFalse(body.contains("u:p"), body);
+  }
+
+  @Test
   void aProduceTimeoutShouldAnswer504() {
     var response = new ExceptionMappers().mapProduceTimeoutException(
         new ProduceTimeoutException("Producing to topic t didn't finish within 20s", null)

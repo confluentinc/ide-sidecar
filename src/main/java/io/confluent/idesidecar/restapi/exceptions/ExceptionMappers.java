@@ -1,6 +1,7 @@
 package io.confluent.idesidecar.restapi.exceptions;
 
 import io.confluent.idesidecar.restapi.kafkarest.UnknownAlterConfigOperation;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.idesidecar.restapi.util.UuidFactory;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import jakarta.inject.Inject;
@@ -275,7 +276,8 @@ public class ExceptionMappers {
     var error = io.confluent.idesidecar.restapi.kafkarest.model.Error
         .builder()
         .errorCode(exception.getErrorCode())
-        .message(exception.getMessage()).build();
+        // Schema Registry's message can quote a URL, and the log filter doesn't reach responses
+        .message(UriUtil.redactUrls(exception.getMessage())).build();
     return Response
         .status(exception.getStatus())
         .entity(error)
