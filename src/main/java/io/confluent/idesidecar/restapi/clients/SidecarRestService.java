@@ -40,6 +40,12 @@ public class SidecarRestService extends RestService {
   private static final ThreadLocal<Instant> DEADLINE = new ThreadLocal<>();
 
   /**
+   * The least time a request needs after a wait. A retry that would start with less gives up
+   * instead, passing on a 429's {@code Retry-After} rather than timing out.
+   */
+  private static final Duration MIN_TIME_TO_SEND = Duration.ofMillis(250);
+
+  /**
    * The failures thrown after logging a give-up, so a caller can avoid logging them again. Weak and
    * by identity ({@link Throwable} doesn't override {@code equals}).
    */
@@ -260,8 +266,11 @@ public class SidecarRestService extends RestService {
     if (left != null && !left.isPositive()) {
       return Optional.of("its deadline passed");
     }
-    if (left != null && wait.compareTo(left) > 0) {
-      return Optional.of("only %s were left to wait".formatted(RetryAfterException.describe(left)));
+    if (left != null && wait.plus(MIN_TIME_TO_SEND).compareTo(left) > 0) {
+      return Optional.of(honoringRetryAfter
+          ? "Schema Registry asked to wait %s, but only %s were left".formatted(
+              RetryAfterException.describe(wait), RetryAfterException.describe(left))
+          : "only %s were left to wait".formatted(RetryAfterException.describe(left)));
     }
     return Optional.empty();
   }

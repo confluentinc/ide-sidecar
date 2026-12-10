@@ -110,6 +110,24 @@ class SidecarRestServiceTest {
   }
 
   @Test
+  void shouldPassRetryAfterOnWhenWaitingItOutWouldLeaveNoTimeToSend() throws Exception {
+    // the 1s wait fits the deadline, but would leave about 150ms to send the request again
+    var restService = startService(NO_BACKOFF, new Reply(429, "1"), new Reply(200, null));
+
+    var thrown = assertThrows(
+        RetryAfterException.class,
+        () -> SidecarRestService.withDeadline(
+            Instant.now().plusMillis(1_150),
+            restService::getSchemaTypes
+        )
+    );
+
+    assertEquals(1, requests.size());
+    assertEquals(Duration.ofSeconds(1), thrown.getRetryAfter());
+    assertTrue(thrown.getMessage().contains("1s"), thrown.getMessage());
+  }
+
+  @Test
   void shouldFailFastWhenRetryAfterExceedsMaxWaitAndNoDeadline() throws Exception {
     var config = Map.<String, Object>of("retries.wait.ms", 1, "retries.max.wait.ms", 1_000);
     var restService = startService(config, new Reply(503, "30"));
