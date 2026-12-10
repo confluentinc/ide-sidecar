@@ -51,6 +51,16 @@ public class CCloudHttpRetryPolicy {
    */
   private static final Duration DEADLINE_SLACK = Duration.ofMillis(50);
 
+  /**
+   * The rate limiter's pace before CCloud reports its own, which sets the least time a retry needs
+   * before the deadline.
+   */
+  @ConfigProperty(
+      name = "ide-sidecar.connections.ccloud.rate-limit.default-permits-per-second",
+      defaultValue = "4"
+  )
+  int defaultPermitsPerSecond;
+
   @ConfigProperty(
       name = "ide-sidecar.connections.ccloud.rate-limit.retry.initial-backoff-ms",
       defaultValue = "1000"
@@ -272,10 +282,12 @@ public class CCloudHttpRetryPolicy {
     var wait = Duration.ofMillis(
         Math.round(base.toMillis() * (1 + jitterFactor * random.getAsDouble()))
     );
-    if (!now.plus(wait).isAfter(deadline)) {
+    // a retry that starts with less than one permit's time left can't be sent in time anyway
+    var lastStart = deadline.minusNanos(1_000_000_000L / defaultPermitsPerSecond);
+    if (!now.plus(wait).isAfter(lastStart)) {
       return Optional.of(wait);
     }
     // jitter only spreads retries out, so drop it rather than give up on a wait that fits
-    return now.plus(base).isAfter(deadline) ? Optional.empty() : Optional.of(base);
+    return now.plus(base).isAfter(lastStart) ? Optional.empty() : Optional.of(base);
   }
 }
