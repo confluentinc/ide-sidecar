@@ -1,6 +1,7 @@
 package io.confluent.idesidecar.restapi.proxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -118,6 +119,17 @@ class ClusterProxyRequestProcessorTest {
 
     assertEquals(429, context.getProxyResponseStatusCode());
     assertEquals("30", context.getProxyResponseHeaders().get("Retry-After"));
+  }
+
+  @Test
+  void shouldLeaveUrlSecretsOutOfASchemaRegistryErrorItPassesOn() throws Exception {
+    failWith(new RestClientException("Internal error at https://u:p@h/x?token=t", 500, 50001));
+
+    var context = processor.process(directSchemaRegistryContext()).result();
+
+    var body = context.getProxyResponseBody().toString();
+    assertFalse(body.contains("token=t"), body);
+    assertFalse(body.contains("u:p"), body);
   }
 
   @Test
