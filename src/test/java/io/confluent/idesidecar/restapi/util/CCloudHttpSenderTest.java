@@ -130,27 +130,29 @@ class CCloudHttpSenderTest {
   @Test
   void shouldNameTheLastFailureWhenItsBudgetRunsOutBeforeARetryIsSent() throws Exception {
     var sender = new CCloudHttpSender();
-    sender.rateLimiter = new CCloudApiRateLimiter(true, 1000);
+    sender.rateLimiter = new CCloudApiRateLimiter(true, 1);
     sender.retryPolicy = new CCloudHttpRetryPolicy();
-    sender.retryPolicy.maxTotalMs = 1_000;
-    sender.retryPolicy.initialBackoffMs = 100;
-    sender.retryPolicy.maxBackoffMs = 100;
+    sender.retryPolicy.maxTotalMs = 3_000;
+    sender.retryPolicy.initialBackoffMs = 10;
+    sender.retryPolicy.maxBackoffMs = 10;
     sender.retryPolicy.maxRetries = 3;
-    sender.retryPolicy.defaultPermitsPerSecond = 4;
-    // without Retry-After, a 429 pauses the endpoint for 1s, past the retry's budget
     HttpResponse<Buffer> tooManyRequests = mock();
     when(tooManyRequests.statusCode()).thenReturn(429);
     var sent = new AtomicInteger();
 
     var failure = sender.send(URL, () -> {
           sent.incrementAndGet();
+          // meanwhile, other requests take the next 10 permits, 1s apart, past the 3s budget
+          for (int i = 0; i < 10; i++) {
+            sender.rateLimiter.acquire(URL).subscribe().with(ignored -> { });
+          }
           return Future.succeededFuture(tooManyRequests);
         })
         .map(response -> (Throwable) new AssertionError("expected a failure"))
         .recover(Future::succeededFuture)
         .toCompletionStage()
         .toCompletableFuture()
-        .get(5, TimeUnit.SECONDS);
+        .get(10, TimeUnit.SECONDS);
 
     assertInstanceOf(TimeoutException.class, failure);
     assertEquals(1, sent.get());
