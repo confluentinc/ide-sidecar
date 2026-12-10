@@ -7,6 +7,8 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.tomakehurst.wiremock.client.WireMock;
@@ -149,10 +151,16 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
             )
     );
 
-    // act + assert: query succeeds, rate-limit headers are silently consumed
-    queryGraphQLRaw(ENVIRONMENTS_QUERY)
+    // act
+    var response = queryGraphQLRaw(ENVIRONMENTS_QUERY);
+
+    // assert: the query succeeds, and the one page's headers pace the environments endpoint
+    response
         .body("data.ccloudConnectionById.environments", notNullValue())
         .body("data.ccloudConnectionById.environments", hasSize(2));
+    var state = rateLimiter.getLatestState(envListUri);
+    assertNotNull(state, "no rate-limit state for " + envListUri);
+    assertEquals(45, state.remaining());
   }
 
   /**
