@@ -58,6 +58,7 @@ import io.confluent.idesidecar.restapi.util.ConfigUtil;
 import static io.confluent.idesidecar.restapi.util.ExceptionUtil.unwrap;
 import io.confluent.idesidecar.restapi.util.ObjectMapperFactory;
 import io.confluent.idesidecar.restapi.util.TimeUtil;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.kafka.schemaregistry.client.SchemaRegistryClient;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
@@ -402,7 +403,14 @@ public class RecordDeserializer {
           )
           .build();
     } catch (Exception e) {
-      var exc = unwrap(e);
+      // the fetch and decoding run on a worker, whose failures arrive wrapped
+      var failure = e instanceof CompletionException completion && completion.getCause() != null
+          ? completion.getCause()
+          : e;
+      if (failure instanceof Error error) {
+        throw error;
+      }
+      var exc = unwrap(failure);
       if (exc instanceof RestClientException
           // a 429 during decoding: the serde maps it to this, keeping no cause (other statuses keep
           // the RestClientException as their cause)
@@ -413,7 +421,12 @@ public class RecordDeserializer {
         //            timeouts, to prevent the sidecar from bombarding the Schema Registry
         //            servers with requests for every consumed message when we encounter a
         //            schema fetch error.
-        var reason = schemaFetched ? null : describeFetchFailure(exc);
+        var reason = !schemaFetched
+            ? describeFetchFailure(exc)
+            : exc instanceof TimeoutException
+                ? "decoding timed out after %s"
+                    .formatted(TimeUtil.humanReadableDuration(schemaFetchTimeout))
+                : null;
         var error = cacheSchemaFetchError(exc, reason, schemaId, schemaGuid, context);
         var wrappedJson = onFailure(encoderOnFailure, bytes);
         return new DecodedResult(
@@ -428,24 +441,23 @@ public class RecordDeserializer {
       } else if (exc instanceof SerializationException || exc instanceof IOException) {
         // We don't cache SerializationException because it's not a schema fetch error
         // but rather a deserialization error, scoped to the specific message.
-        Log.errorf(e, "Failed to deserialize record. " +
+        Log.errorf(failure, "Failed to deserialize record. " +
             "Returning raw encoded base64 data instead.");
         var wrappedJson = onFailure(encoderOnFailure, bytes);
         return new DecodedResult(
             wrappedJson.data(),
-            e.getMessage(),
+            // the viewer shows this, and the log filter doesn't reach it
+            UriUtil.redactUrls(failure.getMessage()),
             new KeyOrValueMetadata(
                 schemaId.orElse(null),
                 schemaGuid.orElse(null),
                 wrappedJson.dataFormat()
             )
         );
-      } else if (e instanceof CompletionException) {
-        throw new RuntimeException(exc);
       }
       // If we reach this point, we have an unexpected exception, so we log and rethrow it.
-      Log.error(e);
-      throw new RuntimeException("Failed to deserialize record", e);
+      Log.error(failure);
+      throw new RuntimeException("Failed to deserialize record", failure);
     }
   }
 
@@ -462,8 +474,7 @@ public class RecordDeserializer {
             ));
   }
 
-  private boolean isNetworkRelatedException(Throwable throwable) {
-    var e = (Exception) throwable;
+  private boolean isNetworkRelatedException(Throwable e) {
     // SocketException covers refused connections (ConnectException), resets, and a server that
     // closes the connection before answering
     return (
@@ -532,10 +543,11 @@ public class RecordDeserializer {
     var retryTime = Instant.now().plus(CACHE_FAILED_SCHEMA_ID_FETCH_DURATION);
     var timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
         .withZone(ZoneId.systemDefault());
-    // a timeout carries no message of its own, and other failures need no reason
-    var detail = Stream.of(reason, e.getMessage())
+    // a timeout carries no message of its own, and other failures need no reason; the viewer
+    // shows this, and the log filter doesn't reach it
+    var detail = UriUtil.redactUrls(Stream.of(reason, e.getMessage())
         .filter(Objects::nonNull)
-        .collect(Collectors.joining(": "));
+        .collect(Collectors.joining(": ")));
     // at DEBUG when the Schema Registry client already logged giving up on it at ERROR. A 429
     // only gets past that client as a give-up, and the serde rewraps one without its cause.
     var alreadyLogged =

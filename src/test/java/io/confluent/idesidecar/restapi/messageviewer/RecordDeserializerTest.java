@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterEach;
 
 import static io.confluent.kafka.serializers.schema.id.SchemaId.MAGIC_BYTE_V0;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -233,6 +234,8 @@ public class RecordDeserializerTest {
     assertNotNull(record);
     // Asserts for the top-level fields
     assertNotNull(record.errorMessage());
+    // the serde's own message, not wrapped in the decoding thread's exception
+    assertFalse(record.errorMessage().contains("Exception: "), record.errorMessage());
   }
 
   @Test
