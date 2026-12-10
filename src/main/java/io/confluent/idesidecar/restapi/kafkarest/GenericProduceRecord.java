@@ -112,8 +112,10 @@ public abstract class GenericProduceRecord {
     var uptoDryRun = uniItem(produceContext)
         .chain(this::ensureKeyOrValueDataExists)
         .chain(this::fetchSchemaRegistryClient)
-        .chain(this::getSchemas)
-        .chain(this::serialize)
+        // the Schema Registry client can wait for a lock another request holds, so these answer
+        // at the deadline even while that wait goes on
+        .chain(c -> withinDeadline(c, "looking up the schemas", getSchemas(c)))
+        .chain(c -> withinDeadline(c, "serializing the record", serialize(c)))
         .onFailure(RuntimeException.class)
         .transform(this::lookForRestClientException);
 
@@ -391,7 +393,7 @@ public abstract class GenericProduceRecord {
         .onFailure()
         .recoverWithUni(t -> {
           if (kindOf(t) != FailureKind.OTHER) {
-            // not a bad request: answered as a timeout or a rate limit
+            // not a bad request: answered by its kind
             return Uni.createFrom().failure(t);
           }
           if (t instanceof CompositeException e) {
@@ -431,11 +433,17 @@ public abstract class GenericProduceRecord {
   }
 
   /**
-   * How to answer {@code failure}, by what it wraps. Of a key's and a value's failures, one that's
-   * neither a timeout nor a rate limit wins, since the request needs fixing either way.
+   * How to answer {@code failure}, by what it wraps. Of a key's and a value's failures, a bad
+   * request wins, since it needs fixing either way, then a server error, then a timeout.
    */
   static FailureKind kindOf(Throwable failure) {
     for (int depth = 0; failure != null && depth < 32; failure = failure.getCause(), depth++) {
+      // a lookup's own error, as answered when serializing (where the serde wraps it)
+      if (failure instanceof RestClientException error
+          && error.getStatus() == INTERNAL_SERVER_ERROR
+          && timedOut(error)) {
+        return FailureKind.TIMEOUT;
+      }
       // a bad request can wrap a composite, whose cause is only its first failure
       if (failure instanceof CompositeException composite) {
         var kinds = composite.getCauses().stream().map(GenericProduceRecord::kindOf).toList();
