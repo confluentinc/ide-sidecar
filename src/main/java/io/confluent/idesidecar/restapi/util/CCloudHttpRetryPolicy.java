@@ -94,8 +94,9 @@ public class CCloudHttpRetryPolicy {
   long maxTotalMs;
 
   /**
-   * Fail at startup on settings that would break every CCloud call or retry: a budget or first
-   * wait that isn't positive, a longest wait under the first, or a negative retry count or jitter.
+   * Fail at startup on settings that would break every CCloud call or retry: a rate, budget or
+   * first wait that isn't positive, a budget too short for any retry, a longest wait under the
+   * first, or a negative retry count or jitter.
    */
   @PostConstruct
   void checkSettings() {
@@ -104,12 +105,13 @@ public class CCloudHttpRetryPolicy {
         "default-permits-per-second must be positive, but is %d", defaultPermitsPerSecond
     );
     check(maxTotalMs > 0, "retry.max-total-ms must be positive, but is %d", maxTotalMs);
-    // a retry must start at least one permit's time before the deadline
-    var permitMs = 1000.0 / defaultPermitsPerSecond;
+    // a retry waits at least the first backoff, then needs one permit's time before the deadline
+    var shortestRetryMs = initialBackoffMs + (long) Math.ceil(1000.0 / defaultPermitsPerSecond);
     check(
-        maxTotalMs > permitMs,
-        "retry.max-total-ms must be more than one permit's time (%sms), but is %d",
-        permitMs, maxTotalMs
+        maxRetries == 0 || maxTotalMs > shortestRetryMs,
+        "retry.max-total-ms must be more than initial-backoff-ms plus one permit's time"
+            + " (1000 / default-permits-per-second), %dms, but is %d",
+        shortestRetryMs, maxTotalMs
     );
     check(
         initialBackoffMs > 0,
