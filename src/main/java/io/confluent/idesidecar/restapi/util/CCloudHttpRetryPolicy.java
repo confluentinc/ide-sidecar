@@ -272,6 +272,10 @@ public class CCloudHttpRetryPolicy {
     var wait = Duration.ofMillis(
         Math.round(base.toMillis() * (1 + jitterFactor * random.getAsDouble()))
     );
-    return now.plus(wait).isAfter(deadline) ? Optional.empty() : Optional.of(wait);
+    if (!now.plus(wait).isAfter(deadline)) {
+      return Optional.of(wait);
+    }
+    // jitter only spreads retries out, so drop it rather than give up on a wait that fits
+    return now.plus(base).isAfter(deadline) ? Optional.empty() : Optional.of(base);
   }
 }
