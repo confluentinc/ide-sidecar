@@ -124,7 +124,13 @@ class SidecarRestServiceTest {
 
     assertEquals(1, requests.size());
     assertEquals(Duration.ofSeconds(1), thrown.getRetryAfter());
-    assertTrue(thrown.getMessage().contains("1s"), thrown.getMessage());
+    assertTrue(
+        thrown.getMessage().matches(
+            "Schema Registry asked to retry after 1s, but only [\\d.]+m?s were left, too little to"
+                + " wait 1s and send again: status 429; error code: 429"
+        ),
+        thrown.getMessage()
+    );
   }
 
   @Test
