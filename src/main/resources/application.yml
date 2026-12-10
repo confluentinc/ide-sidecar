@@ -253,6 +253,8 @@ ide-sidecar:
     connect-timeout-seconds: 10
   schema-fetch-error-ttl: 30
   schema-fetch-timeout-ms: 10000
+  # under the extension's 30s REST timeout
+  produce-schema-timeout-ms: 20000
   integration-tests:
     # cp-demo configs used by Confluent Platform integration tests
     cp-demo:

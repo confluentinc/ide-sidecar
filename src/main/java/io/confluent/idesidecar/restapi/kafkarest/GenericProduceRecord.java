@@ -5,6 +5,8 @@ import static io.confluent.idesidecar.restapi.util.MutinyUtil.uniItem;
 
 import io.confluent.idesidecar.restapi.clients.KafkaProducerClients;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClients;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService.SchemaRegistryCall;
 import io.confluent.idesidecar.restapi.kafkarest.model.ProduceResponse;
 import io.confluent.idesidecar.restapi.kafkarest.model.ProduceResponseData;
 import io.confluent.idesidecar.restapi.util.ExceptionUtil;
@@ -16,6 +18,8 @@ import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
+import java.io.IOException;
+import java.time.Instant;
 import java.util.Date;
 import java.util.Optional;
 import java.util.Set;
@@ -23,8 +27,17 @@ import java.util.stream.Collectors;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 public abstract class GenericProduceRecord {
+
+  /**
+   * How long the Schema Registry lookups for one record may take, retries included. Under the
+   * extension's 30s request timeout, so a lookup gives up before the extension does and no record
+   * is produced after the user has seen the request fail.
+   */
+  @ConfigProperty(name = "ide-sidecar.produce-schema-timeout-ms")
+  long produceSchemaTimeoutMs;
 
   @Inject
   SchemaRegistryClients schemaRegistryClients;
@@ -57,11 +70,14 @@ public abstract class GenericProduceRecord {
   }
 
   public Uni<ProduceResponse> produce(ProduceContext produceContext, boolean dryRun) {
-    var uptoDryRun = uniItem(produceContext)
-        .chain(this::ensureKeyOrValueDataExists)
-        .chain(this::fetchSchemaRegistryClient)
-        .chain(this::getSchemas)
-        .chain(this::serialize)
+    var uptoDryRun = Uni.createFrom().deferred(() -> {
+          var schemasBy = Instant.now().plusMillis(produceSchemaTimeoutMs);
+          return uniItem(produceContext)
+              .chain(this::ensureKeyOrValueDataExists)
+              .chain(this::fetchSchemaRegistryClient)
+              .chain(c -> getSchemas(c, schemasBy))
+              .chain(c -> serialize(c, schemasBy));
+        })
         .onFailure(RuntimeException.class)
         .transform(this::lookForRestClientException);
 
@@ -132,23 +148,24 @@ public abstract class GenericProduceRecord {
    * Use {@link SchemaManager#getSchema} to fetch schema information that may be provided for the
    * key and/or value data.
    *
-   * @param c The context object.
+   * @param c        The context object.
+   * @param deadline When the Schema Registry requests for this record must end.
    * @return A Uni that emits the context object with key/value schema set (can be empty).
    */
-  private Uni<ProduceContext> getSchemas(ProduceContext c) {
+  private Uni<ProduceContext> getSchemas(ProduceContext c, Instant deadline) {
     return MutinyUtil.combineUnis(
-            () -> schemaManager.getSchema(
+            () -> byDeadline(deadline, () -> schemaManager.getSchema(
                 c.srClient(),
                 c.topicName(),
                 c.produceRequest().key(),
                 true
-            ),
-            () -> schemaManager.getSchema(
+            )),
+            () -> byDeadline(deadline, () -> schemaManager.getSchema(
                 c.srClient(),
                 c.topicName(),
                 c.produceRequest().value(),
                 false
-            )
+            ))
         )
         .asTuple()
         // The SchemaRegistryClient uses java.net.HttpURLConnection under the hood
@@ -167,25 +184,26 @@ public abstract class GenericProduceRecord {
    * optionally provided schema information. If the computed schema is null, we use the
    * {@link KafkaJsonSerializer} to serialize the data.
    *
-   * @param c The context object.
+   * @param c        The context object.
+   * @param deadline When the Schema Registry requests for this record must end.
    * @return A Uni that emits the context object with the serialized key and value set.
    */
-  private Uni<ProduceContext> serialize(ProduceContext c) {
+  private Uni<ProduceContext> serialize(ProduceContext c, Instant deadline) {
     return MutinyUtil.combineUnis(
-            () -> recordSerializer.serialize(
+            () -> byDeadline(deadline, () -> recordSerializer.serialize(
                 c.srClient(),
                 c.keySchema(),
                 c.topicName(),
                 c.produceRequest().key().data(),
                 true
-            ),
-            () -> recordSerializer.serialize(
+            )),
+            () -> byDeadline(deadline, () -> recordSerializer.serialize(
                 c.srClient(),
                 c.valueSchema(),
                 c.topicName(),
                 c.produceRequest().value().data(),
                 false
-            ))
+            )))
         // If several failures have been collected,
         // a CompositeException is fired wrapping the different failures.
         .collectFailures()
@@ -218,6 +236,19 @@ public abstract class GenericProduceRecord {
   }
 
   protected abstract Uni<ProduceContext> sendSerializedRecord(ProduceContext c);
+
+  /**
+   * Run {@code call} on this thread so that its Schema Registry requests, and the waits between
+   * their retries, end by {@code deadline}.
+   */
+  private static <T> T byDeadline(Instant deadline, SchemaRegistryCall<T> call) {
+    try {
+      return SidecarRestService.withDeadline(deadline, call);
+    } catch (IOException | RestClientException e) {
+      // as the Schema Registry client itself does, for lookForRestClientException to unwrap
+      throw new RuntimeException(e);
+    }
+  }
 
   protected Set<Header> getRecordHeaders(ProduceRequest produceRequest) {
     return produceRequest
