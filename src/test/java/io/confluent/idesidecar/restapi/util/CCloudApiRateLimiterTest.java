@@ -272,6 +272,19 @@ class CCloudApiRateLimiterTest {
   }
 
   @Test
+  void recordResponseShouldCapAnExhaustedPauseAtTheRetryBudget() {
+    var limiter = new CCloudApiRateLimiter(true, 4);
+
+    // a 200 can exhaust the budget too, with a Reset as long as a 429's Retry-After
+    limiter.recordResponse(URL_A, rateLimitResponse(10, 0, 3600));
+    limiter.recordResponse(URL_B, rateLimitResponse(10, 5, 3600));
+
+    // the default max-total-ms; a window with requests left only spaces them out
+    assertEquals(40.0, limiter.getLatestState(URL_A).resetSeconds());
+    assertEquals(3600.0, limiter.getLatestState(URL_B).resetSeconds());
+  }
+
+  @Test
   void aWaiterThatGivesUpShouldHandBackItsSlot() {
     // arrange: a 429 pauses the endpoint for 1s, and one waiter gives up during the pause
     var limiter = new CCloudApiRateLimiter(true, 1000);
