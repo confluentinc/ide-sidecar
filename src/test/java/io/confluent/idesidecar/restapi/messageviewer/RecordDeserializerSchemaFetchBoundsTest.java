@@ -368,6 +368,46 @@ class RecordDeserializerSchemaFetchBoundsTest {
   }
 
   @Test
+  void shouldEndADecodeWaitingBehindAnotherLookupAtTheTimeout() throws Exception {
+    // the client looks schemas up under its own lock, which another lookup can hold for longer
+    // than the timeout; the deadline only bounds requests, not that wait
+    var lockHeld = new CountDownLatch(1);
+    var restService = new SidecarRestService("http://localhost:1");
+    restService.configure(Map.of());
+    var client = new SidecarSchemaRegistryClient(restService, 10, Map.of()) {
+      @Override
+      public io.confluent.kafka.schemaregistry.ParsedSchema getSchemaById(int id) {
+        var holder = new Thread(() -> {
+          synchronized (this) {
+            lockHeld.countDown();
+            try {
+              Thread.sleep(3_000);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          }
+        });
+        holder.setDaemon(true);
+        holder.start();
+        try {
+          lockHeld.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return new io.confluent.kafka.schemaregistry.avro.AvroSchema("\"string\"");
+      }
+    };
+    var deserializer = new RecordDeserializer(500, schemaErrors);
+    var started = System.nanoTime();
+
+    var result = deserializer.deserialize(AVRO_STRING_RECORD, client, context, false);
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 1_500, "took " + elapsed);
+    assertNotNull(result.errorMessage());
+  }
+
+  @Test
   void shouldGiveDecodingItsOwnTimeoutAfterASlowFetch() throws Exception {
     // the fetch and the decode-time lookup by subject each get one 429 with Retry-After: 1, so
     // the fetch uses about half of the 2s timeout before decoding starts

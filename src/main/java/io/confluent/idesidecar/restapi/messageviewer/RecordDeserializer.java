@@ -58,7 +58,6 @@ import io.confluent.idesidecar.restapi.util.ConfigUtil;
 import static io.confluent.idesidecar.restapi.util.ExceptionUtil.unwrap;
 import io.confluent.idesidecar.restapi.util.ObjectMapperFactory;
 import io.confluent.idesidecar.restapi.util.TimeUtil;
-import io.confluent.kafka.schemaregistry.ParsedSchema;
 import io.confluent.kafka.schemaregistry.client.SchemaRegistryClient;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
@@ -371,35 +370,19 @@ public class RecordDeserializer {
     var schemaFetched = false;
     try {
       // The Schema Registry client owns the retries (SidecarRestService: max.retries, backoff and
-      // Retry-After), so one schema ID costs at most 1 + max.retries requests. It also gets the
-      // deadline, so neither a Retry-After wait nor a slow response outlasts the timeout here.
-      var deadline = Instant.now().plus(schemaFetchTimeout);
-      var fetch = new CompletableFuture<ParsedSchema>();
-      Infrastructure.getDefaultWorkerPool().execute(() -> {
-        try {
-          fetch.complete(SidecarRestService.withDeadline(
-              deadline,
-              () -> schemaGuid.isPresent()
-                  ? schemaRegistryClient.getSchemaByGuid(schemaGuid.get().toString(), null)
-                  : schemaRegistryClient.getSchemaById(schemaId.orElseThrow())
-          ));
-        } catch (Throwable e) {
-          if (!fetch.completeExceptionally(e)) {
-            logLateFetchFailure(connectionId, e);
-          }
-        }
-      });
-      var parsedSchema = fetch
-          .orTimeout(schemaFetchTimeout.toMillis(), TimeUnit.MILLISECONDS)
-          .join();
+      // Retry-After), so one schema ID costs at most 1 + max.retries requests.
+      var parsedSchema = withinTimeout("Schema fetch", connectionId,
+          () -> schemaGuid.isPresent()
+              ? schemaRegistryClient.getSchemaByGuid(schemaGuid.get().toString(), null)
+              : schemaRegistryClient.getSchemaById(schemaId.orElseThrow())
+      );
       schemaFetched = true;
 
       var schemaType = SchemaFormat.fromSchemaType(parsedSchema.schemaType());
       var topicName = context.getTopicName();
       // decoding can look schemas up again (by subject, or for references), so it gets the same
       // timeout, starting now: sharing the fetch's would fail a decode after a slow fetch
-      var deserializedJsonNode = SidecarRestService.withDeadline(
-          Instant.now().plus(schemaFetchTimeout),
+      var deserializedJsonNode = withinTimeout("Decoding", connectionId,
           () -> switch (schemaType) {
             case AVRO -> handleAvro(bytes, topicName, schemaRegistryClient, isKey, headers);
             case PROTOBUF ->
@@ -585,16 +568,41 @@ public class RecordDeserializer {
   }
 
   /**
-   * Log a schema fetch that failed after its timeout already ended the wait, once: the Schema
-   * Registry client may have logged it already when it gave up.
+   * Run {@code call} on a worker and wait for it until the schema-fetch timeout. Its requests and
+   * the waits between their retries end by then too, but waiting for the client's lock, which
+   * another lookup can hold, doesn't, hence the worker. A failure after the timeout is logged as
+   * {@code what}'s.
    */
-  private void logLateFetchFailure(String connectionId, Throwable e) {
-    var message = "Schema fetch for connection %s failed after its %s timeout: %s";
+  private <T> T withinTimeout(
+      String what,
+      String connectionId,
+      SidecarRestService.SchemaRegistryCall<T> call
+  ) {
+    var deadline = Instant.now().plus(schemaFetchTimeout);
+    var result = new CompletableFuture<T>();
+    Infrastructure.getDefaultWorkerPool().execute(() -> {
+      try {
+        result.complete(SidecarRestService.withDeadline(deadline, call));
+      } catch (Throwable e) {
+        if (!result.completeExceptionally(e)) {
+          logLateFailure(what, connectionId, e);
+        }
+      }
+    });
+    return result.orTimeout(schemaFetchTimeout.toMillis(), TimeUnit.MILLISECONDS).join();
+  }
+
+  /**
+   * Log a lookup that failed after its timeout already ended the wait, once: the Schema Registry
+   * client may have logged it already when it gave up.
+   */
+  private void logLateFailure(String what, String connectionId, Throwable e) {
+    var message = "%s for connection %s failed after its %s timeout: %s";
     var timeout = TimeUtil.humanReadableDuration(schemaFetchTimeout);
     if (SidecarRestService.loggedGivingUp(e)) {
-      Log.debugf(e, message, connectionId, timeout, e.getMessage());
+      Log.debugf(e, message, what, connectionId, timeout, e.getMessage());
     } else {
-      Log.errorf(e, message, connectionId, timeout, e.getMessage());
+      Log.errorf(e, message, what, connectionId, timeout, e.getMessage());
     }
   }
 
