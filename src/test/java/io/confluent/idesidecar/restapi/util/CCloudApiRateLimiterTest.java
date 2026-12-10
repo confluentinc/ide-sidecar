@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -282,6 +283,34 @@ class CCloudApiRateLimiterTest {
     // the default max-total-ms; a window with requests left only spaces them out
     assertEquals(40.0, limiter.getLatestState(URL_A).resetSeconds());
     assertEquals(3600.0, limiter.getLatestState(URL_B).resetSeconds());
+  }
+
+  @Test
+  void aPermitWithADeadlineAboutToPassShouldEitherRunOrFailAsTooLate() {
+    var limiter = new CCloudApiRateLimiter(true, 1_000_000);
+    var failures = new ArrayList<Throwable>();
+
+    // a deadline a microsecond away can pass between two reads of the clock
+    for (int i = 0; i < 20_000; i++) {
+      limiter.withPermit(
+              URL_A,
+              Instant.now().plusNanos(1_000),
+              () -> new java.util.concurrent.TimeoutException("too late"),
+              () -> Uni.createFrom().item(1)
+          )
+          .onFailure().recoverWithItem(failure -> {
+            failures.add(failure);
+            return 0;
+          })
+          .await().atMost(Duration.ofSeconds(1));
+    }
+
+    assertEquals(List.of(), failures.stream()
+        .filter(failure -> !(failure instanceof java.util.concurrent.TimeoutException))
+        .map(Throwable::toString)
+        .distinct()
+        .toList());
+    assertEquals(0, limiter.inflight(URL_A));
   }
 
   @Test
