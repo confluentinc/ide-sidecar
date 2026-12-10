@@ -32,6 +32,7 @@ class CCloudHttpRetryPolicyTest {
     policy.maxRetries = 5;
     policy.jitterFactor = 0.2;
     policy.maxTotalMs = 40_000;
+    policy.defaultPermitsPerSecond = 4;
   }
 
   @Test
@@ -170,6 +171,14 @@ class CCloudHttpRetryPolicyTest {
     var wait = policy.nextDelay(0, 35, NOW, NOW.plusSeconds(39), () -> 0.9);
 
     assertEquals(Optional.of(Duration.ofSeconds(35)), wait);
+  }
+
+  @Test
+  void shouldNotRetryWhenTheRetryWouldLeaveNoTimeToSendIt() {
+    // the wait fits, but the retry would start 100ms before the deadline, under one 250ms permit
+    var wait = policy.nextDelay(0, 30, NOW, NOW.plusMillis(30_100), () -> 0.0);
+
+    assertTrue(wait.isEmpty(), wait.toString());
   }
 
   @Test
