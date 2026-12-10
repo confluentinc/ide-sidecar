@@ -9,6 +9,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -267,14 +268,14 @@ public class CCloudApiRateLimiter {
     Uni<Void> acquire() {
       long now = System.nanoTime();
       long minIntervalNanos = computeMinIntervalNanos(now);
-      long pauseEndsNanos = pauseEndNanos();
+      var pauseEnd = pauseEndNanos();
 
       while (true) {
         long lastAdmit = lastAdmitNanos.get();
         // behind a 429, everyone waits for the pause to end and then goes at the default rate,
         // instead of each waiting a whole pause after the one before
-        long target = pauseEndsNanos >= 0
-            ? Math.max(now, Math.max(pauseEndsNanos, lastAdmit + defaultIntervalNanos()))
+        long target = pauseEnd.isPresent()
+            ? Math.max(now, Math.max(pauseEnd.getAsLong(), lastAdmit + defaultIntervalNanos()))
             : Math.max(now, lastAdmit + minIntervalNanos);
         if (lastAdmitNanos.compareAndSet(lastAdmit, target)) {
           inflight.incrementAndGet();
@@ -385,14 +386,17 @@ public class CCloudApiRateLimiter {
     }
 
     /**
-     * When the pause after a 429 or an exhausted budget ends, or -1 if the bucket isn't exhausted.
+     * When the pause after a 429 or an exhausted budget ends, if the bucket is exhausted. Not a
+     * sentinel, since {@link System#nanoTime} can be negative.
      */
-    private long pauseEndNanos() {
+    private OptionalLong pauseEndNanos() {
       var state = latestState.get();
       if (state == null || state.remaining() > 0) {
-        return -1;
+        return OptionalLong.empty();
       }
-      return state.receivedAtNanos() + (long) (state.resetSeconds() * NANOS_PER_SECOND);
+      return OptionalLong.of(
+          state.receivedAtNanos() + (long) (state.resetSeconds() * NANOS_PER_SECOND)
+      );
     }
 
     private long defaultIntervalNanos() {
