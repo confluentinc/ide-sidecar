@@ -15,7 +15,8 @@ public class TooManyRequestsException extends RuntimeException {
 
   public TooManyRequestsException(String url, int retryAfterSeconds) {
     super("Too Many Requests (HTTP 429) from %s%s".formatted(
-        UriUtil.withoutQuery(url), retryAfterSeconds >= 0 ? " (retry-after: %ds)".formatted(retryAfterSeconds) : ""
+        UriUtil.withoutQuery(url),
+        retryAfterSeconds >= 0 ? " (retry-after: %ds)".formatted(retryAfterSeconds) : ""
     ));
     this.retryAfterSeconds = retryAfterSeconds;
   }
