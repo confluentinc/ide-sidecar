@@ -5,6 +5,7 @@ import static io.confluent.idesidecar.restapi.util.RequestHeadersConstants.TARGE
 import io.confluent.idesidecar.restapi.auth.AuthErrors;
 import io.confluent.idesidecar.restapi.auth.CCloudOAuthContext;
 import io.confluent.idesidecar.restapi.auth.SessionCheckSupersededException;
+import io.confluent.idesidecar.restapi.auth.Token;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.confluent.idesidecar.restapi.models.ConnectionMetadata;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec;
@@ -22,6 +23,8 @@ import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpHeaders;
 import java.util.HashSet;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Implementation of the connection state for Confluent Cloud ({@link ConnectionType#CCLOUD}).
@@ -40,6 +43,17 @@ public class CCloudConnectionState extends ConnectionState {
   );
 
   private final CCloudOAuthContext oauthContext = new CCloudOAuthContext();
+
+  /**
+   * The checks of one session that failed in a row, so the run logs at ERROR only when it starts
+   * or expires the connection.
+   */
+  private record FailedChecks(Token session, int count) {
+  }
+
+  // the current run, or null; a new token (a sign-in or a refresh) starts a new run, and only a
+  // check CCloud accepts ends one
+  private final AtomicReference<FailedChecks> failedChecks = new AtomicReference<>();
 
   CCloudConnectionState() {
     super(null, null);
@@ -136,7 +150,7 @@ public class CCloudConnectionState extends ConnectionState {
             var errors = getAuthErrors(oauthContext);
             // Generate the updated status
             var user = oauthContext.getUser();
-            return ConnectionStatusBuilder
+            var status = ConnectionStatusBuilder
                 .builder()
                 .ccloud(
                     new CCloudStatus(
@@ -146,6 +160,14 @@ public class CCloudConnectionState extends ConnectionState {
                         errors
                     )
                 ).build();
+            var failed = failedChecks.getAndSet(null);
+            if (failed != null
+                && Objects.equals(failed.session(), oauthContext.getControlPlaneToken())) {
+              Log.infof(
+                  "Checked the CCloud session of connection ID=%s after %d failed %s",
+                  getId(), failed.count(), failed.count() == 1 ? "check" : "checks");
+            }
+            return status;
           })
           .recover(failure -> {
             if (failure instanceof SessionCheckSupersededException) {
@@ -158,22 +180,50 @@ public class CCloudConnectionState extends ConnectionState {
             // a check that stalled, couldn't connect in time, or was rate limited says nothing
             // about the session, so don't report a healthy connection as expired because of it
             if (saysNothingAboutTheSession(failure) && isConnected(lastStatus)) {
-              Log.errorf(
-                  failure,
-                  "Couldn't check the CCloud session of connection ID=%s; keeping it connected: %s",
-                  getId(),
-                  failure.getMessage());
+              var inARow = countFailedCheck();
+              if (inARow == 1) {
+                Log.errorf(
+                    failure,
+                    "Couldn't check the CCloud session of connection ID=%s; keeping it"
+                        + " connected: %s",
+                    getId(),
+                    failure.getMessage());
+              } else {
+                Log.debugf(
+                    "Couldn't check the CCloud session of connection ID=%s (%d in a row); keeping"
+                        + " it connected: %s",
+                    getId(), inARow, failure.getMessage());
+              }
               return Future.succeededFuture(withCurrentErrors(lastStatus));
             }
             // Consider token as invalid if any other exception is thrown while we check the status
-            Log.errorf(
-                failure,
-                "Couldn't check the CCloud session of connection ID=%s: %s",
-                getId(),
-                failure.getMessage());
+            var inARow = countFailedCheck();
+            if (inARow == 1 || isConnected(lastStatus)) {
+              Log.errorf(
+                  failure,
+                  "Couldn't check the CCloud session of connection ID=%s: %s",
+                  getId(),
+                  failure.getMessage());
+            } else {
+              Log.debugf(
+                  "Couldn't check the CCloud session of connection ID=%s (%d in a row): %s",
+                  getId(), inARow, failure.getMessage());
+            }
             return Future.succeededFuture(expiredStatus());
           });
     }
+  }
+
+  /**
+   * Count a failed check in the current session's run, and return how many it has failed in a row.
+   */
+  private int countFailedCheck() {
+    var session = oauthContext.getControlPlaneToken();
+    return failedChecks.updateAndGet(run ->
+        run != null && Objects.equals(run.session(), session)
+            ? new FailedChecks(session, run.count() + 1)
+            : new FailedChecks(session, 1)
+    ).count();
   }
 
   private ConnectionStatus expiredStatus() {
