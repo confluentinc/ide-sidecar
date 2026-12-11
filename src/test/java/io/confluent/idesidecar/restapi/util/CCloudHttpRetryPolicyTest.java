@@ -426,6 +426,26 @@ class CCloudHttpRetryPolicyTest {
   }
 
   @Test
+  void idempotentRetryShouldRetryAConnectFailureAtMostTwice() {
+    // offline, every fetch would otherwise wait out the whole backoff before failing
+    policy.initialBackoffMs = 1;
+    policy.maxBackoffMs = 1;
+    policy.maxRetries = 5;
+    var attempts = new AtomicInteger();
+    var source = Uni.createFrom().<String>deferred(() -> {
+      attempts.incrementAndGet();
+      return Uni.createFrom().failure(new UnknownHostException("api.confluent.cloud"));
+    });
+
+    assertThrows(
+        CompletionException.class,
+        () -> policy.applyIdempotentRetry(URL, null, source).await().atMost(Duration.ofSeconds(5))
+    );
+
+    assertEquals(3, attempts.get());
+  }
+
+  @Test
   void idempotentRetryShouldPropagateTheLastFailureWhenRetriesRunOut() {
     shortenWaits();
     var attempts = new AtomicInteger();
