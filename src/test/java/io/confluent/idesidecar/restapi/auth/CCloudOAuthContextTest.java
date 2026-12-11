@@ -641,6 +641,30 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void checkAuthenticationStatusShouldIgnoreAFailureForATokenReplacedMidCheck() throws Exception {
+    // an answer that can't be read, for a token signing in again replaces before it arrives
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(
+                WireMock.aResponse().withStatus(200)
+                    .withFixedDelay(500)
+                    .withBody("not json"))
+            .atPriority(50)
+    );
+    var authContext = new CCloudOAuthContext();
+    await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+
+    var check = authContext.checkAuthenticationStatus();
+    await(authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null));
+    check.toCompletionStage().toCompletableFuture()
+        .handle((ignored, failure) -> null)
+        .get(5, TimeUnit.SECONDS);
+
+    assertInstanceOf(SessionCheckSupersededException.class, check.cause());
+    assertNull(authContext.getErrors().authStatusCheck(), "recorded on the new session");
+  }
+
+  @Test
   void checkAuthenticationStatusShouldLogTheFirstRejectionAfterSigningInAgain() throws Exception {
     wireMock.register(
         WireMock.get("/api/check_jwt")
