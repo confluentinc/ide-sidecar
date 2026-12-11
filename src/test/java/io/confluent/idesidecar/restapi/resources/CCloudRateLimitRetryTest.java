@@ -16,6 +16,8 @@ import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.matching.RequestPatternBuilder;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
+import io.confluent.idesidecar.restapi.models.graph.ConfluentRestClient;
+import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.testutil.NoAccessFilterProfile;
 import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.quarkiverse.wiremock.devservice.ConnectWireMock;
@@ -23,6 +25,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.util.List;
+import java.util.logging.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -220,9 +224,18 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
     );
     wireMock.resetRequests();
 
-    queryGraphQLRaw(ENVIRONMENTS_QUERY)
-        .body("data.ccloudConnectionById.environments", hasSize(2));
+    try (var logs = LogCapture.ofPackage(ConfluentRestClient.class)) {
+      queryGraphQLRaw(ENVIRONMENTS_QUERY)
+          .body("data.ccloudConnectionById.environments", hasSize(2));
 
+      // a 503 a retry got past isn't worth an INFO or ERROR line per attempt
+      assertEquals(
+          List.of(),
+          logs.messagesAtLeast(Level.INFO).stream()
+              .filter(message -> message.contains("response payload"))
+              .toList()
+      );
+    }
     wireMock.verifyThat(2, envListRequests());
   }
 
