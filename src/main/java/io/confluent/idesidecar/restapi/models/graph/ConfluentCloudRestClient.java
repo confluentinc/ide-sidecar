@@ -2,6 +2,7 @@ package io.confluent.idesidecar.restapi.models.graph;
 
 import io.confluent.idesidecar.restapi.connections.CCloudConnectionState;
 import io.confluent.idesidecar.restapi.exceptions.ConnectionNotFoundException;
+import io.confluent.idesidecar.restapi.exceptions.ResourceFetchingException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
 import io.confluent.idesidecar.restapi.exceptions.TransientServerErrorException;
 import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
@@ -94,9 +95,9 @@ public abstract class ConfluentCloudRestClient extends ConfluentRestClient {
   /**
    * Handle 429 responses before delegating other errors to the base. On 429 we record the
    * exhausted state (stores reset-window info), log with full header detail, and throw
-   * {@link TooManyRequestsException} so {@link #wrapRequest}'s retry chain fires. The base's error
-   * for a 502, 503 or 504 is wrapped in a {@link TransientServerErrorException} so it's retried
-   * too, and {@link #wrapRequest} unwraps it if the retries run out.
+   * {@link TooManyRequestsException} so {@link #wrapRequest}'s retry chain fires. The error for a
+   * 502, 503 or 504 is wrapped in a {@link TransientServerErrorException} so it's retried too, and
+   * {@link #wrapRequest} unwraps it if the retries run out.
    */
   @Override
   protected void checkResponse(HttpResponse<?> response, String url) {
@@ -112,16 +113,23 @@ public abstract class ConfluentCloudRestClient extends ConfluentRestClient {
       );
       throw new TooManyRequestsException(url, retryAfter);
     }
-    try {
-      super.checkResponse(response, url);
-    } catch (RuntimeException error) {
-      var status = response.statusCode();
-      if (status == 502 || status == 503 || status == 504) {
-        throw new TransientServerErrorException(
-            url, status, RateLimitState.parseRetryAfterHeader(response), error
-        );
-      }
-      throw error;
+    var status = response.statusCode();
+    if (status == 502 || status == 503 || status == 504) {
+      // logged once by the retry when it gives up, not on every attempt
+      var body = response.bodyAsString();
+      var parsed = parseError(url, body);
+      Log.debugf("HTTP %d from %s: %s", status, UriUtil.withoutQuery(url), body);
+      throw new TransientServerErrorException(
+          url,
+          status,
+          RateLimitState.parseRetryAfterHeader(response),
+          parsed != null
+              ? parsed
+              : new ResourceFetchingException(
+                  "Could not parse response",
+                  new RuntimeException("HTTP %d from %s".formatted(status, url)))
+      );
     }
+    super.checkResponse(response, url);
   }
 }
