@@ -222,9 +222,14 @@ public class CCloudOAuthContext implements AuthContext {
           .onFailure(failure -> {
             // the new session's own checks set its errors
             if (!(failure instanceof SessionCheckSupersededException)) {
+              // a 5xx carries its readable reason as its cause
+              var reason = failure instanceof TransientServerErrorException serverError
+                  && serverError.getCause() != null
+                  ? serverError.getCause().getMessage()
+                  : failure.getMessage();
               tokens.updateAndGet(oldTokens ->
                   oldTokens.withErrors(
-                      oldTokens.errors.withAuthStatusCheck(failure.getMessage())));
+                      oldTokens.errors.withAuthStatusCheck(reason)));
             }
           });
     } finally {
