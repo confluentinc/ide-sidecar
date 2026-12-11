@@ -490,6 +490,19 @@ public abstract class ConfluentRestClient {
       Throwable originalError
   ) {
     Log.infof("Attempting to parse error from response payload: %s", json);
+    var error = parseError(url, json);
+    if (error != null) {
+      return error;
+    }
+    Log.errorf("Could not parse response payload: %s", json);
+    return new ResourceFetchingException("Could not parse response", originalError);
+  }
+
+  /**
+   * The error in {@code json}, or null if it isn't one. Doesn't log, so a caller that retries can
+   * log once when it gives up instead of once per attempt.
+   */
+  protected ResourceFetchingException parseError(String url, String json) {
     try {
       var response = OBJECT_MAPPER.readTree(json);
       if (response instanceof ObjectNode obj) {
@@ -503,13 +516,12 @@ public abstract class ConfluentRestClient {
           return new ResourceFetchingException(error, action);
         }
       }
-      // continue
     } catch (IOException e) {
-      Log.errorf("Ran into error %s when parsing response payload: %s", e.getMessage(), json);
-      // continue
+      // not JSON, which the caller reports
+      Log.debugf("Response payload from %s isn't JSON: %s", UriUtil.withoutQuery(url),
+          e.getMessage());
     }
-    Log.errorf("Could not parse response payload: %s", json);
-    return new ResourceFetchingException("Could not parse response", originalError);
+    return null;
   }
 
   public interface ListResponse<T extends ListItem<R>, R> {

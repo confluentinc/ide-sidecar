@@ -720,6 +720,33 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void checkAuthenticationStatusShouldNotReportA500AsTransient() throws Throwable {
+    // a lasting 500 can mean the session is gone; only gateway and availability errors are
+    // transient, as for resource fetches
+    var testContext = new VertxTestContext();
+    var authContext = new CCloudOAuthContext();
+    wireMock.register(
+        WireMock.get("/api/check_jwt")
+            .willReturn(WireMock.aResponse().withStatus(500).withBody("<html>oops</html>"))
+            .atPriority(50)
+    );
+
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .compose(AuthContext::checkAuthenticationStatus)
+        .onComplete(
+            testContext.failing(failure ->
+                testContext.verify(() -> {
+                  assertFalse(failure instanceof TransientServerErrorException, failure.toString());
+                  testContext.completeNow();
+                })));
+
+    assertTrue(testContext.awaitCompletion(AWAIT_COMPLETION_TIMEOUT_SEC, TimeUnit.SECONDS));
+    if (testContext.failed()) {
+      throw testContext.causeOfFailure();
+    }
+  }
+
+  @Test
   void checkAuthenticationStatusShouldReportAServerErrorAsTransient() throws Throwable {
     var testContext = new VertxTestContext();
     var authContext = new CCloudOAuthContext();

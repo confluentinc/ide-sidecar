@@ -23,6 +23,8 @@ import io.smallrye.common.constraint.Nullable;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpHeaders;
+import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
@@ -178,7 +180,7 @@ public class CCloudConnectionState extends ConnectionState {
                   failure.getMessage());
               return Future.succeededFuture(withCurrentErrors(lastStatus));
             }
-            // a check that stalled, couldn't connect in time, was rate limited, or got a server
+            // a check that stalled, couldn't reach CCloud, was rate limited, or got a server
             // error says nothing about the session, so don't report a healthy connection as
             // expired because of it
             if (saysNothingAboutTheSession(failure) && isConnected(lastStatus)) {
@@ -262,6 +264,8 @@ public class CCloudConnectionState extends ConnectionState {
 
   private static boolean saysNothingAboutTheSession(Throwable failure) {
     return ExceptionUtil.isTimeout(failure)
+        || ExceptionUtil.findCause(failure, ConnectException.class) != null
+        || ExceptionUtil.findCause(failure, UnknownHostException.class) != null
         || ExceptionUtil.findCause(failure, TooManyRequestsException.class) != null
         || ExceptionUtil.findCause(failure, TransientServerErrorException.class) != null;
   }

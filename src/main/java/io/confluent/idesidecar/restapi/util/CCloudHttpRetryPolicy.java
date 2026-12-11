@@ -61,6 +61,12 @@ public class CCloudHttpRetryPolicy {
   private static final Duration DEADLINE_SLACK = Duration.ofMillis(50);
 
   /**
+   * Most retries after a refused connection or failed DNS lookup. Those rarely clear within a
+   * budget, so more retries would only delay the error.
+   */
+  static final int MAX_CONNECT_RETRIES = 2;
+
+  /**
    * The rate limiter's pace before CCloud reports its own, which sets the least time a retry needs
    * before the deadline.
    */
@@ -256,6 +262,22 @@ public class CCloudHttpRetryPolicy {
   }
 
   /**
+   * A refused connection or failed DNS lookup, rather than a 429 or 5xx thrown directly.
+   */
+  private static boolean isConnectFailure(Throwable failure) {
+    if (failure instanceof TooManyRequestsException
+        || failure instanceof TransientServerErrorException) {
+      return false;
+    }
+    for (var cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof ConnectException || cause instanceof UnknownHostException) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * A timeout as {@link ExceptionUtil#isTimeoutType} defines it, or any TLS failure.
    */
   private static boolean isTimeoutOrTlsFailure(Throwable failure) {
@@ -345,7 +367,9 @@ public class CCloudHttpRetryPolicy {
             attempts.lastFailure.set(failure);
             var retry = retries.getAndIncrement();
             var retryAfterSeconds = retryAfterSeconds(failure);
-            var wait = nextDelay(
+            var connectRetriesSpent =
+                retry >= MAX_CONNECT_RETRIES && isConnectFailure(failure);
+            var wait = connectRetriesSpent ? Optional.<Duration>empty() : nextDelay(
                 retry,
                 retryAfterSeconds,
                 Instant.now(),
@@ -360,7 +384,7 @@ public class CCloudHttpRetryPolicy {
                   retryAfterSeconds >= 0
                       ? " (Retry-After: %ds)".formatted(retryAfterSeconds)
                       : "",
-                  retry >= maxRetries
+                  retry >= maxRetries || connectRetriesSpent
                       ? "retries ran out"
                       : "the next wait would pass the %dms budget".formatted(maxTotalMs),
                   failure.getMessage()

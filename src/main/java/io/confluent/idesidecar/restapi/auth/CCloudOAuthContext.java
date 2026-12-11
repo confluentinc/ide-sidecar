@@ -149,7 +149,8 @@ public class CCloudOAuthContext implements AuthContext {
           // Calling threads beware!
           .send())
           .map(result -> {
-            if (result.statusCode() >= 500) {
+            var status = result.statusCode();
+            if (status == 502 || status == 503 || status == 504) {
               // says nothing about the session, so the caller can keep its last status
               throw new TransientServerErrorException(
                   uri,
