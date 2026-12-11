@@ -191,6 +191,13 @@ public class CCloudOAuthContext implements AuthContext {
                       + "authentication status of this connection.", e);
             }
           })
+          // a failed request or an unreadable answer for a replaced token says nothing about the
+          // session now either
+          .recover(failure -> Future.failedFuture(
+              tokens.get().controlPlaneToken != controlPlaneToken
+                  ? new SessionCheckSupersededException()
+                  : failure
+          ))
           .onSuccess(result ->
               // Reset any existing error related to auth status check
               tokens.updateAndGet(oldTokens ->
