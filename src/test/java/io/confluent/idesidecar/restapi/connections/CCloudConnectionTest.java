@@ -327,13 +327,13 @@ public class CCloudConnectionTest {
     List<String> problems;
     List<String> infos;
     try (var logs = LogCapture.of(CCloudConnectionState.class)) {
-      when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+      when(authContext.checkAuthenticationStatus(any())).thenReturn(Future.failedFuture(
           new NoStackTraceTimeoutException(CHECK_JWT_TIMEOUT)
       ));
       refreshStatus(connectionState);
       refreshStatus(connectionState);
       refreshStatus(connectionState);
-      when(authContext.checkAuthenticationStatus()).thenReturn(Future.succeededFuture(true));
+      when(authContext.checkAuthenticationStatus(any())).thenReturn(Future.succeededFuture(true));
       refreshStatus(connectionState);
       problems = logs.messagesAtLeast(Level.WARNING);
       infos = logs.messages(Level.INFO);
@@ -353,7 +353,7 @@ public class CCloudConnectionTest {
 
     List<String> problems;
     try (var logs = LogCapture.of(CCloudConnectionState.class)) {
-      when(authContext.checkAuthenticationStatus())
+      when(authContext.checkAuthenticationStatus(any()))
           .thenReturn(Future.failedFuture(new IllegalStateException("connection reset")));
       refreshStatus(connectionState);
       refreshStatus(connectionState);
@@ -373,11 +373,11 @@ public class CCloudConnectionTest {
 
     List<String> problems;
     try (var logs = LogCapture.of(CCloudConnectionState.class)) {
-      when(authContext.checkAuthenticationStatus())
+      when(authContext.checkAuthenticationStatus(any()))
           .thenReturn(Future.failedFuture(new NoStackTraceTimeoutException(CHECK_JWT_TIMEOUT)));
       refreshStatus(connectionState);
       refreshStatus(connectionState);
-      when(authContext.checkAuthenticationStatus())
+      when(authContext.checkAuthenticationStatus(any()))
           .thenReturn(Future.failedFuture(new IllegalStateException("connection reset")));
       refreshStatus(connectionState);
       problems = logs.messagesAtLeast(Level.WARNING);
@@ -392,7 +392,7 @@ public class CCloudConnectionTest {
     var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
     var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
     refreshStatus(connectionState);
-    when(authContext.checkAuthenticationStatus())
+    when(authContext.checkAuthenticationStatus(any()))
         .thenReturn(Future.failedFuture(new IllegalStateException("connection reset")));
     refreshStatus(connectionState);
     refreshStatus(connectionState);
@@ -419,7 +419,7 @@ public class CCloudConnectionTest {
     List<String> problems;
     try (var logs = LogCapture.of(CCloudConnectionState.class)) {
       for (var answer : List.of(rejection, timeout, rejection, timeout, rejection)) {
-        when(authContext.checkAuthenticationStatus()).thenReturn(answer);
+        when(authContext.checkAuthenticationStatus(any())).thenReturn(answer);
         refreshStatus(connectionState);
       }
       problems = logs.messagesAtLeast(Level.WARNING);
