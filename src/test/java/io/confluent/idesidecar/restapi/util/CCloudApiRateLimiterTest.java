@@ -314,6 +314,44 @@ class CCloudApiRateLimiterTest {
   }
 
   @Test
+  void aPermitGrantedAsItsDeadlinePassesShouldNotRunItsAttempt() throws Exception {
+    // the permit and the deadline land at about the same moment; whichever callback runs first,
+    // nothing may start after the deadline
+    var lateRuns = new AtomicInteger();
+    for (int i = 0; i < 20; i++) {
+      var limiter = new CCloudApiRateLimiter(true, 1);
+      limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(1));
+      var acquireBy = Instant.now().plusMillis(1_000);
+      limiter.withPermit(
+              URL_A,
+              acquireBy,
+              () -> new java.util.concurrent.TimeoutException("too late"),
+              () -> {
+                if (!Instant.now().isBefore(acquireBy)) {
+                  lateRuns.incrementAndGet();
+                }
+                return Uni.createFrom().item(1);
+              }
+          )
+          .onFailure().recoverWithItem(0)
+          .await().atMost(Duration.ofSeconds(3));
+    }
+
+    assertEquals(0, lateRuns.get());
+  }
+
+  @Test
+  void recordRateLimitedResponseShouldCapTheFallbackPauseAtTheRetryBudget() {
+    var limiter = new CCloudApiRateLimiter(true, 4);
+    limiter.maxRateLimitedPauseMs = 300;
+
+    // a 429 without Retry-After pauses its endpoint for 1s, unless the budget is shorter
+    limiter.recordRateLimitedResponse(URL_A, mockResponse(429));
+
+    assertEquals(0.3, limiter.getLatestState(URL_A).resetSeconds());
+  }
+
+  @Test
   void aWaiterThatGivesUpShouldHandBackItsSlot() {
     // arrange: a 429 pauses the endpoint for 1s, and one waiter gives up during the pause
     var limiter = new CCloudApiRateLimiter(true, 1000);
