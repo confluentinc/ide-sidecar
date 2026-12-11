@@ -763,6 +763,11 @@ class CCloudOAuthContextTest {
                 testContext.verify(() -> {
                   var serverError = assertInstanceOf(TransientServerErrorException.class, failure);
                   assertEquals(503, serverError.getStatus());
+                  // the readable reason, not the status line, is what the extension shows
+                  assertEquals(
+                      "Confluent Cloud answered HTTP 503 when verifying the authentication status "
+                          + "of this connection.",
+                      authContext.getErrors().authStatusCheck().message());
                   testContext.completeNow();
                 })));
 
