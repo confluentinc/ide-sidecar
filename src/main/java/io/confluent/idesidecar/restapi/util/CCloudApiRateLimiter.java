@@ -124,7 +124,10 @@ public class CCloudApiRateLimiter {
           ? bucket.acquire()
           : bucket.acquire().ifNoItem().after(left).failWith(tooLate);
       return permit
-          .chain(() -> attempt.get())
+          // the permit can still win against the timeout after the deadline, when both are late
+          .chain(() -> acquireBy != null && !Instant.now().isBefore(acquireBy)
+              ? Uni.createFrom().<T>failure(tooLate)
+              : attempt.get())
           .onTermination().invoke(() -> {
             if (released.compareAndSet(false, true)) {
               bucket.notifyRequestCompleted();
@@ -340,7 +343,7 @@ public class CCloudApiRateLimiter {
       int retryAfter = RateLimitState.parseRetryAfterHeader(response);
       update(new RateLimitState(
           -1, 0,
-          retryAfter >= 0 ? Math.min(retryAfter, maxPauseSeconds) : 1.0,
+          Math.min(retryAfter >= 0 ? retryAfter : 1.0, maxPauseSeconds),
           System.nanoTime()
       ));
     }
