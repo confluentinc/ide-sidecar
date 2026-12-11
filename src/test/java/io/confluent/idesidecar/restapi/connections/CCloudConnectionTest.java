@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import org.junit.jupiter.api.Test;
 
@@ -302,6 +303,117 @@ public class CCloudConnectionTest {
         afterTimeout.ccloud().requiresAuthenticationAt());
     assertEquals(CHECK_JWT_TIMEOUT, afterTimeout.ccloud().errors().authStatusCheck().message());
     assertSame(afterTimeout, connectionState.getStatus());
+  }
+
+  @Test
+  void refreshStatusShouldLogOnlyTheFirstOfARunOfInconclusiveChecksAtError() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+
+    List<String> problems;
+    List<String> infos;
+    try (var logs = LogCapture.of(CCloudConnectionState.class)) {
+      when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+          new NoStackTraceTimeoutException(CHECK_JWT_TIMEOUT)
+      ));
+      refreshStatus(connectionState);
+      refreshStatus(connectionState);
+      refreshStatus(connectionState);
+      when(authContext.checkAuthenticationStatus()).thenReturn(Future.succeededFuture(true));
+      refreshStatus(connectionState);
+      problems = logs.messagesAtLeast(Level.WARNING);
+      infos = logs.messages(Level.INFO);
+    }
+
+    assertEquals(1, problems.size(), problems.toString());
+    assertTrue(problems.getFirst().contains("keeping it connected"), problems.toString());
+    assertEquals(1, infos.size(), infos.toString());
+    assertTrue(infos.getFirst().contains("after 3 failed checks"), infos.toString());
+  }
+
+  @Test
+  void refreshStatusShouldLogOnlyTheFirstOfARunOfFailedChecksThatExpireAtError() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+
+    List<String> problems;
+    try (var logs = LogCapture.of(CCloudConnectionState.class)) {
+      when(authContext.checkAuthenticationStatus())
+          .thenReturn(Future.failedFuture(new IllegalStateException("connection reset")));
+      refreshStatus(connectionState);
+      refreshStatus(connectionState);
+      refreshStatus(connectionState);
+      problems = logs.messagesAtLeast(Level.WARNING);
+    }
+
+    assertEquals(ConnectedState.EXPIRED, connectionState.getStatus().ccloud().state());
+    assertEquals(1, problems.size(), problems.toString());
+  }
+
+  @Test
+  void refreshStatusShouldLogAtErrorWhenAFailedCheckExpiresAConnectedSession() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+
+    List<String> problems;
+    try (var logs = LogCapture.of(CCloudConnectionState.class)) {
+      when(authContext.checkAuthenticationStatus())
+          .thenReturn(Future.failedFuture(new NoStackTraceTimeoutException(CHECK_JWT_TIMEOUT)));
+      refreshStatus(connectionState);
+      refreshStatus(connectionState);
+      when(authContext.checkAuthenticationStatus())
+          .thenReturn(Future.failedFuture(new IllegalStateException("connection reset")));
+      refreshStatus(connectionState);
+      problems = logs.messagesAtLeast(Level.WARNING);
+    }
+
+    assertEquals(ConnectedState.EXPIRED, connectionState.getStatus().ccloud().state());
+    assertEquals(2, problems.size(), problems.toString());
+  }
+
+  @Test
+  void refreshStatusShouldStartANewRunOfFailedChecksForANewSession() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+    when(authContext.checkAuthenticationStatus())
+        .thenReturn(Future.failedFuture(new IllegalStateException("connection reset")));
+    refreshStatus(connectionState);
+    refreshStatus(connectionState);
+
+    List<String> problems;
+    try (var logs = LogCapture.of(CCloudConnectionState.class)) {
+      // signed in again
+      when(authContext.getControlPlaneToken())
+          .thenReturn(new Token("new-control-plane-token", Instant.now()));
+      refreshStatus(connectionState);
+      problems = logs.messagesAtLeast(Level.WARNING);
+    }
+
+    assertEquals(1, problems.size(), problems.toString());
+  }
+
+  @Test
+  void refreshStatusShouldNotStartANewRunOfFailedChecksOnARejection() throws Throwable {
+    var connectionState = spyCCloudConnectionState(false, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    var timeout = Future.<Boolean>failedFuture(new NoStackTraceTimeoutException(CHECK_JWT_TIMEOUT));
+    var rejection = Future.succeededFuture(false);
+
+    List<String> problems;
+    try (var logs = LogCapture.of(CCloudConnectionState.class)) {
+      for (var answer : List.of(rejection, timeout, rejection, timeout, rejection)) {
+        when(authContext.checkAuthenticationStatus()).thenReturn(answer);
+        refreshStatus(connectionState);
+      }
+      problems = logs.messagesAtLeast(Level.WARNING);
+    }
+
+    assertEquals(ConnectedState.EXPIRED, connectionState.getStatus().ccloud().state());
+    assertEquals(1, problems.size(), problems.toString());
   }
 
   @Test
