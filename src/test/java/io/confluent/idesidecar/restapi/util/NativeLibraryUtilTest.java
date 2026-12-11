@@ -14,7 +14,7 @@ public class NativeLibraryUtilTest {
     // Given a real file from the application's src/main/resources folder
     var temporaryFileName = "library.dylib";
     var tempFile = NativeLibraryUtil.extractNativeLibraryFromResources(
-        "libs/zstd-jni/darwin/x86_64/libzstd-jni.dylib",
+        "libs/zstd-jni/darwin/aarch64/libzstd-jni.dylib",
         temporaryFileName
     );
     // The util method should be able to extract the file to a temporary file with the provided name
