@@ -28,6 +28,7 @@ import io.vertx.core.Future;
 import io.vertx.core.impl.NoStackTraceTimeoutException;
 import io.vertx.junit5.VertxTestContext;
 import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletionException;
@@ -477,16 +478,21 @@ public class CCloudConnectionTest {
   }
 
   @Test
-  void refreshStatusShouldReturnExpiredIfAuthStatusCheckConnectionIsRefused() throws Throwable {
+  void refreshStatusShouldKeepLastStatusIfAuthStatusCheckCannotReachConfluentCloud()
+      throws Throwable {
+    // offline says nothing about the session, and signing in again couldn't work anyway
     var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
     var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
     refreshStatus(connectionState);
     when(authContext.checkAuthenticationStatus())
-        .thenReturn(Future.failedFuture(new ConnectException("Connection refused")));
+        .thenReturn(Future.failedFuture(new ConnectException("Connection refused")))
+        .thenReturn(Future.failedFuture(new UnknownHostException("confluent.cloud")));
 
-    var status = refreshStatus(connectionState);
+    var afterRefused = refreshStatus(connectionState);
+    var afterDnsFailure = refreshStatus(connectionState);
 
-    assertEquals(ConnectedState.EXPIRED, status.ccloud().state());
+    assertEquals(ConnectedState.SUCCESS, afterRefused.ccloud().state());
+    assertEquals(ConnectedState.SUCCESS, afterDnsFailure.ccloud().state());
   }
 
   @Test
