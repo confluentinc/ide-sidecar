@@ -6,6 +6,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
 import io.confluent.idesidecar.restapi.clients.ClientConfigurator;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService;
 import io.confluent.idesidecar.restapi.util.ByteArrayJsonUtil;
 import io.confluent.idesidecar.restapi.util.ObjectMapperFactory;
 import io.confluent.kafka.schemaregistry.ParsedSchema;
@@ -24,6 +25,7 @@ import java.io.IOException;
 import java.io.StringWriter;
 import java.util.Map;
 import java.util.Optional;
+import org.jboss.logging.Logger;
 
 /**
  * Encapsulates logic to serialize data based on the schema type. Defaults to JSON serialization if
@@ -73,8 +75,14 @@ public class RecordSerializer {
     } catch (RuntimeException e) {
       // Wrap the exception with key/value information in the exception message.
       var what = isKey ? "key" : "value";
-      Log.errorf(e,
-          "Failed to serialize %s when producing message to topic %s", what, topicName
+      // the producer answers and logs a Schema Registry failure, and the Schema Registry client
+      // logged giving up on it
+      Log.logf(
+          GenericProduceRecord.kindOf(e) == GenericProduceRecord.FailureKind.OTHER
+              && !SidecarRestService.loggedGivingUp(e)
+              ? Logger.Level.ERROR
+              : Logger.Level.DEBUG,
+          e, "Failed to serialize %s when producing message to topic %s", what, topicName
       );
       throw new RuntimeException(
           "Failed to serialize %s when producing message to topic %s: %s"

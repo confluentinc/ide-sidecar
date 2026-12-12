@@ -4,7 +4,9 @@ import static io.confluent.idesidecar.restapi.util.ExceptionUtil.unwrap;
 
 import io.confluent.idesidecar.restapi.auth.AuthErrors;
 import io.confluent.idesidecar.restapi.clients.ClientConfigurator;
+import io.confluent.idesidecar.restapi.clients.RetryAfterException;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClient;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService;
 import io.confluent.idesidecar.restapi.clients.SidecarSchemaRegistryClient;
 import io.confluent.idesidecar.restapi.credentials.Credentials;
 import io.confluent.idesidecar.restapi.credentials.TLSConfig;
@@ -18,7 +20,7 @@ import io.confluent.idesidecar.restapi.models.ConnectionStatusBuilder;
 import io.confluent.idesidecar.restapi.models.ConnectionStatusKafkaClusterStatusBuilder;
 import io.confluent.idesidecar.restapi.models.ConnectionStatusSchemaRegistryStatusBuilder;
 import io.confluent.idesidecar.restapi.util.SchemaRegistryUtil;
-import io.confluent.kafka.schemaregistry.client.rest.RestService;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.schemaregistry.client.security.SslFactory;
 import io.quarkus.logging.Log;
@@ -28,6 +30,7 @@ import io.vertx.core.Future;
 import java.io.IOException;
 import java.net.UnknownHostException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -43,7 +46,10 @@ import org.eclipse.microprofile.config.ConfigProvider;
  */
 public class DirectConnectionState extends ConnectionState {
 
-  static final Duration TIMEOUT = Duration.ofSeconds(
+  /**
+   * How long a check of this connection's Kafka or Schema Registry may take.
+   */
+  public static final Duration TIMEOUT = Duration.ofSeconds(
       ConfigProvider
           .getConfig()
           .getOptionalValue("ide-sidecar.connections.direct.timeout-seconds", Long.class)
@@ -222,7 +228,7 @@ public class DirectConnectionState extends ConnectionState {
     return withSchemaRegistryClient(srClient -> {
       // There is a configuration, so validate the connection by creating a SchemaRegistryClient
       // and getting all schema types
-      srClient.getSchemaTypes();
+      SidecarRestService.withDeadline(Instant.now().plus(TIMEOUT), srClient::getSchemaTypes);
       return Future.succeededFuture(
           ConnectionStatusSchemaRegistryStatusBuilder
               .builder()
@@ -231,17 +237,8 @@ public class DirectConnectionState extends ConnectionState {
       );
     }, error -> {
       var cause = unwrap(error);
-      var message = "Failed to connect to Schema Registry: %s".formatted(cause.getMessage());
-      Log.error(message, cause);
-      if (cause instanceof UnknownHostException) {
-        message = "Unable to resolve the Schema Registry URL %s".formatted(
-            spec.schemaRegistryConfig().uri()
-        );
-      } else if (cause instanceof IOException || cause instanceof RestClientException) {
-        message = "Unable to reach the Schema Registry URL %s".formatted(
-            spec.schemaRegistryConfig().uri()
-        );
-      }
+      logSchemaRegistryStatusFailure(error);
+      var message = schemaRegistryErrorMessage(cause, spec.schemaRegistryConfig().uri());
       // The connection failed, so successfully return the failed state
       return Future.succeededFuture(
           ConnectionStatusSchemaRegistryStatusBuilder
@@ -255,6 +252,39 @@ public class DirectConnectionState extends ConnectionState {
       // There is no Schema Registry configuration, so return no status for SR
       return Future.succeededFuture(null);
     });
+  }
+
+  /**
+   * Log a failed Schema Registry status check, at DEBUG if {@link SidecarRestService} already
+   * logged giving up on it at ERROR.
+   */
+  static void logSchemaRegistryStatusFailure(Throwable error) {
+    var cause = unwrap(error);
+    var message = "Failed to connect to Schema Registry: %s".formatted(cause.getMessage());
+    if (SidecarRestService.loggedGivingUp(error)) {
+      Log.debug(message, cause);
+    } else {
+      Log.error(message, cause);
+    }
+  }
+
+  /**
+   * The error a failed Schema Registry status check shows for {@code cause}.
+   */
+  static String schemaRegistryErrorMessage(Throwable cause, String configuredUri) {
+    // the extension shows this, and the log filter doesn't see it; a URI typed in by hand can have
+    // a malformed password, which redactUrls also leaves out
+    var uri = UriUtil.redactUrls(UriUtil.withoutQuery(configuredUri));
+    if (cause instanceof RetryAfterException) {
+      // Schema Registry was reached, and asked us to wait
+      return "%s (%s)".formatted(UriUtil.redactUrls(cause.getMessage()), uri);
+    } else if (cause instanceof UnknownHostException) {
+      return "Unable to resolve the Schema Registry URL %s".formatted(uri);
+    } else if (cause instanceof IOException || cause instanceof RestClientException) {
+      return "Unable to reach the Schema Registry URL %s".formatted(uri);
+    }
+    return "Failed to connect to Schema Registry: %s"
+        .formatted(UriUtil.redactUrls(cause.getMessage()));
   }
 
   public interface ClientOperation<ClientT, T> {
@@ -386,7 +416,7 @@ public class DirectConnectionState extends ConnectionState {
         TIMEOUT
     );
 
-    var restService = new RestService(config.uri());
+    var restService = new SidecarRestService(config.uri());
     restService.configure(SchemaRegistryUtil.removeOAuthConfigs(srClientConfig));
     if (config.tlsConfig() != null && Boolean.FALSE.equals(config.tlsConfig().verifyHostname())) {
       // Disable hostname verification

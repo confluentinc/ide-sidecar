@@ -3,6 +3,7 @@ package io.confluent.idesidecar.restapi.models.graph;
 import static io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType.DIRECT;
 
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClient;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService;
 import io.confluent.idesidecar.restapi.connections.ConnectionStateManager;
 import io.confluent.idesidecar.restapi.connections.DirectConnectionState;
 import io.confluent.idesidecar.restapi.events.ClusterKind;
@@ -22,6 +23,7 @@ import jakarta.inject.Inject;
 import jakarta.enterprise.event.ObservesAsync;
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.function.Supplier;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -240,8 +242,12 @@ public class RealDirectFetcher extends ConfluentRestClient implements DirectFetc
       DirectConnectionState state,
       SchemaRegistryClient srClient
   ) throws RestClientException, IOException {
-    // Use the client to get *some* information, to verify that we can connect
-    var schemaTypes = srClient.getSchemaTypes();
+    // Use the client to get *some* information, to verify that we can connect, within the same
+    // limit as the connection's own check, so a server that answers slowly can't hold the lookup
+    var schemaTypes = SidecarRestService.withDeadline(
+        Instant.now().plus(DirectConnectionState.TIMEOUT),
+        srClient::getSchemaTypes
+    );
 
     // Construct the cluster object
     var srConfig = state.getSpec().schemaRegistryConfig();

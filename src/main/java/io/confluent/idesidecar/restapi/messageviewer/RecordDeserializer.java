@@ -17,8 +17,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -29,6 +31,7 @@ import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.io.EncoderFactory;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.errors.SerializationException;
+import org.apache.kafka.common.errors.ThrottlingQuotaExceededException;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -41,7 +44,9 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 
 import graphql.VisibleForTesting;
+import io.confluent.idesidecar.restapi.clients.RetryAfterException;
 import io.confluent.idesidecar.restapi.clients.SchemaErrors;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService;
 import io.confluent.idesidecar.restapi.kafkarest.SchemaFormat;
 import io.confluent.idesidecar.restapi.messageviewer.data.SimpleConsumeMultiPartitionRequest;
 import io.confluent.idesidecar.restapi.messageviewer.data.SimpleConsumeMultiPartitionResponse;
@@ -53,19 +58,18 @@ import io.confluent.idesidecar.restapi.util.ConfigUtil;
 import static io.confluent.idesidecar.restapi.util.ExceptionUtil.unwrap;
 import io.confluent.idesidecar.restapi.util.ObjectMapperFactory;
 import io.confluent.idesidecar.restapi.util.TimeUtil;
+import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.kafka.schemaregistry.client.SchemaRegistryClient;
 import io.confluent.kafka.schemaregistry.client.rest.exceptions.RestClientException;
 import io.confluent.kafka.serializers.KafkaAvroDeserializer;
 import io.confluent.kafka.serializers.json.KafkaJsonSchemaDeserializer;
 import io.confluent.kafka.serializers.protobuf.KafkaProtobufDeserializer;
 import io.quarkus.logging.Log;
-import io.smallrye.mutiny.TimeoutException;
-import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
-import io.smallrye.mutiny.unchecked.Unchecked;
 import io.soabase.recordbuilder.core.RecordBuilder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import static io.confluent.kafka.serializers.schema.id.SchemaId.KEY_SCHEMA_ID_HEADER;
 import static io.confluent.kafka.serializers.schema.id.SchemaId.MAGIC_BYTE_V0;
@@ -84,27 +88,15 @@ public class RecordDeserializer {
   private static final ObjectMapper OBJECT_MAPPER = ObjectMapperFactory.getObjectMapper();
   private static final Duration CACHE_FAILED_SCHEMA_ID_FETCH_DURATION = Duration.ofSeconds(30);
 
-  private final int schemaFetchMaxRetries;
   private final SchemaErrors schemaErrors;
-  private final Duration schemaFetchRetryInitialBackoff;
-  private final Duration schemaFetchRetryMaxBackoff;
   private final Duration schemaFetchTimeout;
 
   @Inject
   public RecordDeserializer(
-      @ConfigProperty(name = "ide-sidecar.schema-fetch-retry.initial-backoff-ms")
-      long schemaFetchRetryInitialBackoffMs,
-      @ConfigProperty(name = "ide-sidecar.schema-fetch-retry.max-backoff-ms")
-      long schemaFetchRetryMaxBackoffMs,
-      @ConfigProperty(name = "ide-sidecar.schema-fetch-retry.max-retries")
-      int schemaFetchMaxRetries,
-      @ConfigProperty(name = "ide-sidecar.schema-fetch-retry.timeout-ms")
+      @ConfigProperty(name = "ide-sidecar.schema-fetch-timeout-ms")
       long schemaFetchTimeoutMs,
       SchemaErrors schemaErrors
   ) {
-    this.schemaFetchRetryInitialBackoff = Duration.ofMillis(schemaFetchRetryInitialBackoffMs);
-    this.schemaFetchRetryMaxBackoff = Duration.ofMillis(schemaFetchRetryMaxBackoffMs);
-    this.schemaFetchMaxRetries = schemaFetchMaxRetries;
     this.schemaFetchTimeout = Duration.ofMillis(schemaFetchTimeoutMs);
     this.schemaErrors = schemaErrors;
   }
@@ -376,42 +368,29 @@ public class RecordDeserializer {
       }
     }
 
-    var lastFetchFailure = new AtomicReference<Throwable>();
     var schemaFetched = false;
     try {
-      // Attempt to get the schema from the schema registry and retry if the operation fails due
-      // to a retryable exception. The Schema Registry client retries each attempt on its own
-      // (max.retries, default 3), so one schema ID can cost up to
-      // (1 + schemaFetchMaxRetries) * 4 requests. The timeout bounds how long we wait for all of
-      // them, and with the client's default waits between its retries it usually fires first.
-      var parsedSchema = Uni
-          .createFrom()
-          .item(
-              Unchecked.supplier(
-                  () -> schemaGuid.isPresent()
-                      ? schemaRegistryClient.getSchemaByGuid(schemaGuid.get().toString(), null)
-                      : schemaRegistryClient.getSchemaById(schemaId.orElseThrow())
-              )
-          )
-          .onFailure().invoke(lastFetchFailure::set)
-          .onFailure(this::isRetryableException)
-          .retry()
-          .withBackOff(schemaFetchRetryInitialBackoff, schemaFetchRetryMaxBackoff)
-          .atMost(schemaFetchMaxRetries)
-          .runSubscriptionOn(Infrastructure.getDefaultWorkerPool())
-          .ifNoItem().after(schemaFetchTimeout).fail()
-          .subscribeAsCompletionStage()
-          .toCompletableFuture()
-          .join();
+      // The Schema Registry client owns the retries (SidecarRestService: max.retries, backoff and
+      // Retry-After), so one schema ID costs at most 1 + max.retries requests.
+      var parsedSchema = withinTimeout("Schema fetch", connectionId,
+          () -> schemaGuid.isPresent()
+              ? schemaRegistryClient.getSchemaByGuid(schemaGuid.get().toString(), null)
+              : schemaRegistryClient.getSchemaById(schemaId.orElseThrow())
+      );
       schemaFetched = true;
 
       var schemaType = SchemaFormat.fromSchemaType(parsedSchema.schemaType());
       var topicName = context.getTopicName();
-      var deserializedJsonNode = switch (schemaType) {
-        case AVRO -> handleAvro(bytes, topicName, schemaRegistryClient, isKey, headers);
-        case PROTOBUF -> handleProtobuf(bytes, topicName, schemaRegistryClient, isKey, headers);
-        case JSON -> handleJson(bytes, topicName, schemaRegistryClient, isKey, headers);
-      };
+      // decoding can look schemas up again (by subject, or for references), so it gets the same
+      // timeout, starting now: sharing the fetch's would fail a decode after a slow fetch
+      var deserializedJsonNode = withinTimeout("Decoding", connectionId,
+          () -> switch (schemaType) {
+            case AVRO -> handleAvro(bytes, topicName, schemaRegistryClient, isKey, headers);
+            case PROTOBUF ->
+                handleProtobuf(bytes, topicName, schemaRegistryClient, isKey, headers);
+            case JSON -> handleJson(bytes, topicName, schemaRegistryClient, isKey, headers);
+          }
+      );
       return RecordDeserializerDecodedResultBuilder
           .builder()
           .value(deserializedJsonNode)
@@ -424,15 +403,30 @@ public class RecordDeserializer {
           )
           .build();
     } catch (Exception e) {
-      var exc = unwrap(e);
+      // the fetch and decoding run on a worker, whose failures arrive wrapped
+      var failure = e instanceof CompletionException completion && completion.getCause() != null
+          ? completion.getCause()
+          : e;
+      if (failure instanceof Error error) {
+        throw error;
+      }
+      var exc = unwrap(failure);
       if (exc instanceof RestClientException
+          // a 429 during decoding: the serde maps it to this, keeping no cause (other statuses keep
+          // the RestClientException as their cause)
+          || exc instanceof ThrottlingQuotaExceededException
           || isNetworkRelatedException(exc)
           || exc instanceof TimeoutException) {
         // IMPORTANT: We must cache RestClientException, network-related IOExceptions, and
         //            timeouts, to prevent the sidecar from bombarding the Schema Registry
         //            servers with requests for every consumed message when we encounter a
         //            schema fetch error.
-        var reason = schemaFetched ? null : describeFetchFailure(exc, lastFetchFailure.get());
+        var reason = !schemaFetched
+            ? describeFetchFailure(exc)
+            : exc instanceof TimeoutException
+                ? "decoding timed out after %s"
+                    .formatted(TimeUtil.humanReadableDuration(schemaFetchTimeout))
+                : null;
         var error = cacheSchemaFetchError(exc, reason, schemaId, schemaGuid, context);
         var wrappedJson = onFailure(encoderOnFailure, bytes);
         return new DecodedResult(
@@ -447,29 +441,32 @@ public class RecordDeserializer {
       } else if (exc instanceof SerializationException || exc instanceof IOException) {
         // We don't cache SerializationException because it's not a schema fetch error
         // but rather a deserialization error, scoped to the specific message.
-        Log.errorf(e, "Failed to deserialize record. " +
+        Log.errorf(failure, "Failed to deserialize record. " +
             "Returning raw encoded base64 data instead.");
         var wrappedJson = onFailure(encoderOnFailure, bytes);
         return new DecodedResult(
             wrappedJson.data(),
-            e.getMessage(),
+            // the viewer shows this, and the log filter doesn't reach it
+            UriUtil.redactUrls(failure.getMessage()),
             new KeyOrValueMetadata(
                 schemaId.orElse(null),
                 schemaGuid.orElse(null),
                 wrappedJson.dataFormat()
             )
         );
-      } else if (e instanceof CompletionException) {
-        throw new RuntimeException(exc);
       }
       // If we reach this point, we have an unexpected exception, so we log and rethrow it.
-      Log.error(e);
-      throw new RuntimeException("Failed to deserialize record", e);
+      Log.error(failure);
+      throw new RuntimeException("Failed to deserialize record", failure);
     }
   }
 
   private boolean isRetryableException(Throwable throwable) {
     var exc = unwrap(throwable);
+    if (exc instanceof RetryAfterException) {
+      // the client didn't wait out the server's Retry-After; its own message says why
+      return false;
+    }
     return (
         isNetworkRelatedException(exc) ||
             (exc instanceof RestClientException
@@ -477,8 +474,7 @@ public class RecordDeserializer {
             ));
   }
 
-  private boolean isNetworkRelatedException(Throwable throwable) {
-    var e = (Exception) throwable;
+  private boolean isNetworkRelatedException(Throwable e) {
     // SocketException covers refused connections (ConnectException), resets, and a server that
     // closes the connection before answering
     return (
@@ -547,11 +543,17 @@ public class RecordDeserializer {
     var retryTime = Instant.now().plus(CACHE_FAILED_SCHEMA_ID_FETCH_DURATION);
     var timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
         .withZone(ZoneId.systemDefault());
-    // a timeout carries no message of its own, and other failures need no reason
-    var detail = Stream.of(reason, e.getMessage())
+    // a timeout carries no message of its own, and other failures need no reason; the viewer
+    // shows this, and the log filter doesn't reach it
+    var detail = UriUtil.redactUrls(Stream.of(reason, e.getMessage())
         .filter(Objects::nonNull)
-        .collect(Collectors.joining(": "));
-    Log.errorf(
+        .collect(Collectors.joining(": ")));
+    // at DEBUG when the Schema Registry client already logged giving up on it at ERROR. A 429
+    // only gets past that client as a give-up, and the serde rewraps one without its cause.
+    var alreadyLogged =
+        SidecarRestService.loggedGivingUp(e) || e instanceof ThrottlingQuotaExceededException;
+    Log.logf(
+        alreadyLogged ? Logger.Level.DEBUG : Logger.Level.ERROR,
         e,
         "Schema fetch for ID=%s GUID=%s failed: %s. Will try again in %d seconds at %s.",
         schemaId.orElse(null),
@@ -578,20 +580,54 @@ public class RecordDeserializer {
   }
 
   /**
+   * Run {@code call} on a worker and wait for it until the schema-fetch timeout. Its requests and
+   * the waits between their retries end by then too, but waiting for the client's lock, which
+   * another lookup can hold, doesn't, hence the worker. A failure after the timeout is logged as
+   * {@code what}'s.
+   */
+  private <T> T withinTimeout(
+      String what,
+      String connectionId,
+      SidecarRestService.SchemaRegistryCall<T> call
+  ) {
+    var deadline = Instant.now().plus(schemaFetchTimeout);
+    var result = new CompletableFuture<T>();
+    Infrastructure.getDefaultWorkerPool().execute(() -> {
+      try {
+        result.complete(SidecarRestService.withDeadline(deadline, call));
+      } catch (Throwable e) {
+        if (!result.completeExceptionally(e)) {
+          logLateFailure(what, connectionId, e);
+        }
+      }
+    });
+    return result.orTimeout(schemaFetchTimeout.toMillis(), TimeUnit.MILLISECONDS).join();
+  }
+
+  /**
+   * Log a lookup that failed after its timeout already ended the wait, once: the Schema Registry
+   * client may have logged it already when it gave up.
+   */
+  private void logLateFailure(String what, String connectionId, Throwable e) {
+    var message = "%s for connection %s failed after its %s timeout: %s";
+    var timeout = TimeUtil.humanReadableDuration(schemaFetchTimeout);
+    if (SidecarRestService.loggedGivingUp(e)) {
+      Log.debugf(e, message, what, connectionId, timeout, e.getMessage());
+    } else {
+      Log.errorf(e, message, what, connectionId, timeout, e.getMessage());
+    }
+  }
+
+  /**
    * Say why the schema fetch stopped when it timed out or ran out of retries, or return null when
    * it failed outright.
    */
-  private String describeFetchFailure(Throwable e, Throwable lastFailure) {
+  private String describeFetchFailure(Throwable e) {
     if (e instanceof TimeoutException) {
-      var timedOut = "timed out after %s".formatted(
-          TimeUtil.humanReadableDuration(schemaFetchTimeout)
-      );
-      return lastFailure == null
-          ? timedOut
-          : "%s; last error: %s".formatted(timedOut, unwrap(lastFailure).getMessage());
+      return "timed out after %s".formatted(TimeUtil.humanReadableDuration(schemaFetchTimeout));
     }
     if (isRetryableException(e)) {
-      return "gave up after %d attempts".formatted(1 + schemaFetchMaxRetries);
+      return "gave up";
     }
     return null;
   }
