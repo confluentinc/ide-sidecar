@@ -34,6 +34,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
@@ -930,8 +931,8 @@ class CCloudOAuthContextTest {
     var second = first.plusSeconds(10);
 
     var failures = CCloudOAuthContext.RefreshFailures.NONE
-        .after(first, 0.0)
-        .after(second, 0.0);
+        .after(first, first, 0.0)
+        .after(second, second, 0.0);
 
     assertEquals(2, failures.attempts());
     assertEquals(first, failures.firstFailedAt());
@@ -1060,9 +1061,12 @@ class CCloudOAuthContextTest {
     authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
         .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     var firstFailure = Instant.now();
-    Mockito.doReturn(firstFailure).when(authContext).now();
     failTokenExchanges();
-    awaitFailure(authContext.refresh(null));
+    // refreshes a few minutes apart, so each continues the run of failures
+    for (var minutes : List.of(0, 4, 8)) {
+      Mockito.doReturn(firstFailure.plus(Duration.ofMinutes(minutes))).when(authContext).now();
+      awaitFailure(authContext.refresh(null));
+    }
     assertFalse(authContext.hasNonTransientError());
 
     Mockito.doReturn(
@@ -1077,6 +1081,111 @@ class CCloudOAuthContextTest {
     authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
         .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     assertFalse(authContext.hasNonTransientError());
+  }
+
+  @Test
+  void refreshFailuresShouldCountTheBudgetFromWhenTheFirstFailingRefreshStarted()
+      throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var clock = new AtomicReference<Instant>();
+    Mockito.doAnswer(invocation -> clock.get()).when(authContext).now();
+    failTokenExchangesSlowly();
+    var start = Instant.now();
+
+    // the third failure lands 650s after the first refresh started, but only 560s after the
+    // first failure landed
+    failRefreshBetween(authContext, clock, start, start.plusSeconds(90));
+    failRefreshBetween(authContext, clock, start.plusSeconds(100), start.plusSeconds(190));
+    failRefreshBetween(authContext, clock, start.plusSeconds(450), start.plusSeconds(650));
+
+    assertTrue(authContext.hasNonTransientError());
+    assertThat(
+        authContext.getErrors().tokenRefresh().message(), containsString("over 10m 50s")
+    );
+  }
+
+  @Test
+  void aRefreshLongAfterItWasDueShouldStartANewRunOfFailures() throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var clock = new AtomicReference<Instant>();
+    Mockito.doAnswer(invocation -> clock.get()).when(authContext).now();
+    failTokenExchangesSlowly();
+    var start = Instant.now();
+    var woke = start.plus(Duration.ofMinutes(40));
+
+    // a refresh fails as the laptop goes to sleep, and the first one after it wakes 40 minutes
+    // later fails too
+    failRefreshBetween(authContext, clock, start, start.plusSeconds(1));
+    failRefreshBetween(authContext, clock, woke, woke.plusSeconds(1));
+
+    assertFalse(authContext.hasNonTransientError());
+    assertEquals(1, authContext.getFailedTokenRefreshAttempts());
+  }
+
+  @Test
+  void refreshShouldNotCountAFailureFromBeforeANewSignIn() throws Throwable {
+    var authContext = new CCloudOAuthContext();
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    // the refresh stalls, and CCloud rejects its refresh token once the user has signed in again
+    wireMock.register(
+        WireMock.post("/oauth/token")
+            .withRequestBody(WireMock.containing("grant_type=refresh_token"))
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withFixedDelay(2_000)
+                .withStatus(400)
+                .withBody("{\"error\":\"invalid_grant\","
+                    + "\"error_description\":\"Unknown or invalid refresh token.\"}"))
+    );
+    var staleRefresh = authContext.refresh(null);
+
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    awaitFailure(staleRefresh);
+
+    assertEquals(0, authContext.getFailedTokenRefreshAttempts());
+    assertFalse(authContext.hasNonTransientError());
+    assertNull(authContext.getErrors().tokenRefresh());
+  }
+
+  @Test
+  void refreshShouldNameTheHttpStatusOfAFailedTokenAnswer() throws Throwable {
+    var authContext = new CCloudOAuthContext();
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    // a 503 whose JSON body has no error field and no tokens
+    failTokenExchanges();
+
+    awaitFailure(authContext.refresh(null));
+
+    assertEquals(
+        "Confluent Cloud answered HTTP 503 when retrieving the ID token.",
+        authContext.getErrors().tokenRefresh().message()
+    );
+  }
+
+  @Test
+  void refreshShouldNameTheHttpStatusOfABodylessTokenAnswer() throws Throwable {
+    var authContext = new CCloudOAuthContext();
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    wireMock.register(
+        WireMock.post("/oauth/token")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse().withStatus(502))
+    );
+
+    awaitFailure(authContext.refresh(null));
+
+    assertEquals(
+        "Confluent Cloud answered HTTP 502 when retrieving the ID token.",
+        authContext.getErrors().tokenRefresh().message()
+    );
   }
 
   @Test
@@ -1136,6 +1245,30 @@ class CCloudOAuthContextTest {
             .atPriority(1)
             .willReturn(WireMock.aResponse().withStatus(503).withBody("{}"))
     );
+  }
+
+  private void failTokenExchangesSlowly() {
+    wireMock.register(
+        WireMock.post("/oauth/token")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse().withFixedDelay(500).withStatus(503).withBody("{}"))
+    );
+  }
+
+  /**
+   * Start a refresh with the clock at {@code startedAt}, and move it to {@code failedAt} while
+   * the slow token exchange is still running, so the failure lands then.
+   */
+  private static void failRefreshBetween(
+      CCloudOAuthContext authContext,
+      AtomicReference<Instant> clock,
+      Instant startedAt,
+      Instant failedAt
+  ) throws Exception {
+    clock.set(startedAt);
+    var refresh = authContext.refresh(null);
+    clock.set(failedAt);
+    awaitFailure(refresh);
   }
 
   private static void awaitFailure(Future<?> future) throws Exception {
