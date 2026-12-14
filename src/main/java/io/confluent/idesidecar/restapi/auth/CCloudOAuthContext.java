@@ -346,9 +346,15 @@ public class CCloudOAuthContext implements AuthContext {
         return running.future();
       }
       // one for another organization, or one that already failed its deadline but is still
-      // running: start a new refresh once it ends, if that's before this caller's deadline
+      // running: start a new refresh once it ends, if this caller has time left to finish one;
+      // a refresh started with less would outlive its caller and could still store tokens
       return waitUntilSettled(running, deadlineNanos)
-          .compose(done -> refreshOnce(organizationId, countFailures, deadlineNanos));
+          .compose(done -> {
+            var left = Duration.ofNanos(deadlineNanos - System.nanoTime());
+            return left.compareTo(refreshDeadline().dividedBy(2)) < 0
+                ? Future.failedFuture(anotherRefreshStillRunning())
+                : refreshOnce(organizationId, countFailures, deadlineNanos);
+          });
     }
     var startedIn = session.get();
     var startedAt = now();
@@ -409,8 +415,8 @@ public class CCloudOAuthContext implements AuthContext {
     Promise<AuthContext> bounded = Promise.promise();
     // Vert.x timers need at least 1ms
     var timerId = vertx.setTimer(Math.max(1, deadline.toMillis()), id -> {
-      var message = "The CCloud token refresh didn't finish within %s"
-          .formatted(TimeUtil.humanReadableDuration(deadline));
+      var message = "The CCloud token refresh didn't finish within its %s deadline"
+          .formatted(TimeUtil.humanReadableDuration(refreshDeadline()));
       if (bounded.tryFail(new TimeoutException(message))) {
         Log.error(message);
       }
@@ -436,15 +442,22 @@ public class CCloudOAuthContext implements AuthContext {
   private Future<Void> waitUntilSettled(InFlightRefresh running, long deadlineNanos) {
     Promise<Void> waited = Promise.promise();
     var left = Duration.ofNanos(deadlineNanos - System.nanoTime());
-    var timerId = vertx.setTimer(Math.max(1, left.toMillis()), id -> waited.tryFail(
-        new TimeoutException("Another CCloud token refresh didn't finish within %s"
-            .formatted(TimeUtil.humanReadableDuration(left)))
-    ));
+    var timerId = vertx.setTimer(
+        Math.max(1, left.toMillis()),
+        id -> waited.tryFail(anotherRefreshStillRunning())
+    );
     running.settled().onComplete(done -> {
       vertx.cancelTimer(timerId);
       waited.tryComplete();
     });
     return waited.future();
+  }
+
+  private TimeoutException anotherRefreshStillRunning() {
+    return new TimeoutException(
+        "Another CCloud token refresh was still running too close to this one's %s deadline"
+            .formatted(TimeUtil.humanReadableDuration(refreshDeadline()))
+    );
   }
 
   /**
