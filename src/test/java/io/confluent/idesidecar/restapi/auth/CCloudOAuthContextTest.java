@@ -1127,6 +1127,23 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void aRefreshThatSleptThroughItsRequestShouldStartANewRunOfFailures() throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var clock = new AtomicReference<Instant>();
+    Mockito.doAnswer(invocation -> clock.get()).when(authContext).now();
+    failTokenExchangesSlowly();
+    var start = Instant.now();
+
+    // the laptop sleeps for 40 minutes while the first refresh is waiting on CCloud
+    failRefreshBetween(authContext, clock, start, start.plus(Duration.ofMinutes(40)));
+
+    assertFalse(authContext.hasNonTransientError());
+    assertEquals(1, authContext.getFailedTokenRefreshAttempts());
+  }
+
+  @Test
   void refreshShouldNotCountAFailureFromBeforeANewSignIn() throws Throwable {
     var authContext = new CCloudOAuthContext();
     authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
