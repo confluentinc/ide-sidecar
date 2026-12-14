@@ -1446,6 +1446,54 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void aCallerJoiningARefreshThatAlreadyMissedItsDeadlineShouldGetAFreshRefresh()
+      throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var deadline = new AtomicReference<>(Duration.ofMillis(200));
+    Mockito.doAnswer(invocation -> deadline.get()).when(authContext).refreshDeadline();
+    var rotated = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+        authContext.getRefreshToken().token()
+    );
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(rotated.refresh_token());
+    // the control plane token arrives after the first refresh's 200ms deadline
+    serveSignInTokens("control-plane-token", "data-plane-token", 600);
+    awaitFailure(authContext.refresh(null));
+    deadline.set(Duration.ofSeconds(5));
+
+    // the first refresh is still running, but has already failed for its own caller
+    var joined = authContext.refreshIgnoreFailures(null);
+
+    joined.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+  }
+
+  @Test
+  void aRefreshForAnotherOrganizationShouldStopWaitingAtItsOwnDeadline() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(authContext.getRefreshToken().token());
+    // the running refresh holds the slot for about 1s
+    serveSignInTokens("control-plane-token", "data-plane-token", 1_000);
+    var first = authContext.refresh(null);
+    var started = System.nanoTime();
+
+    awaitFailure(authContext.refreshIgnoreFailures("org-2"));
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 800, "waited for the other refresh: " + elapsed);
+    awaitCompletion(first);
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+    // it gave up before the slot was free, so it never sent its own exchange
+    Thread.sleep(500);
+    wireMock.verifyThat(
+        1,
+        WireMock.postRequestedFor(WireMock.urlEqualTo("/oauth/token"))
+            .withRequestBody(WireMock.containing("refresh_token="))
+    );
+  }
+
+  @Test
   void refreshThatFailsAfterItsDeadlineShouldCountOnce() throws Throwable {
     var authContext = signedInWithShortRefreshDeadline();
     wireMock.register(

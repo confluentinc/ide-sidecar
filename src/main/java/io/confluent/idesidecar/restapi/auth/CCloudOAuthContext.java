@@ -322,14 +322,33 @@ public class CCloudOAuthContext implements AuthContext {
    * it actually ends, so a second refresh can't send the token it may already have rotated.
    */
   private Future<AuthContext> refreshOnce(String organizationId, boolean countFailures) {
+    return refreshOnce(
+        organizationId, countFailures, System.nanoTime() + refreshDeadline().toNanos()
+    );
+  }
+
+  /**
+   * Like {@link #refreshOnce(String, boolean)}, for a caller that gives up at
+   * {@code deadlineNanos} on {@link System#nanoTime()}, counting any wait for another refresh.
+   */
+  private Future<AuthContext> refreshOnce(
+      String organizationId,
+      boolean countFailures,
+      long deadlineNanos
+  ) {
     Promise<AuthContext> promise = Promise.promise();
     Promise<Void> settled = Promise.promise();
     var mine = new InFlightRefresh(organizationId, promise.future(), settled.future());
     var running = inFlightRefresh.compareAndExchange(null, mine);
     if (running != null) {
-      return Objects.equals(running.organizationId(), organizationId)
-          ? running.future()
-          : running.settled().transform(done -> refreshOnce(organizationId, countFailures));
+      if (Objects.equals(running.organizationId(), organizationId)
+          && !running.future().failed()) {
+        return running.future();
+      }
+      // one for another organization, or one that already failed its deadline but is still
+      // running: start a new refresh once it ends, if that's before this caller's deadline
+      return waitUntilSettled(running, deadlineNanos)
+          .compose(done -> refreshOnce(organizationId, countFailures, deadlineNanos));
     }
     var startedIn = session.get();
     var startedAt = now();
@@ -342,7 +361,7 @@ public class CCloudOAuthContext implements AuthContext {
     writeLock.lock();
     try {
       bare = bareRefresh(organizationId);
-      chain = withDeadline(bare)
+      chain = withDeadline(bare, Duration.ofNanos(deadlineNanos - System.nanoTime()))
           // Reset any existing error related to token refresh flow
           .onSuccess(onSuccessfulTokenRefresh());
       if (countFailures) {
@@ -382,14 +401,14 @@ public class CCloudOAuthContext implements AuthContext {
   }
 
   /**
-   * Fail {@code refresh} once {@link #refreshDeadline()} has passed, so its caller isn't held
-   * forever. The refresh itself keeps going and stores tokens as each step succeeds; a late
-   * failure is only logged, since the timeout already stood for it.
+   * Fail {@code refresh} once {@code deadline} has passed, so its caller isn't held forever. The
+   * refresh itself keeps going and stores tokens as each step succeeds; a late failure is only
+   * logged, since the timeout already stood for it.
    */
-  private Future<AuthContext> withDeadline(Future<AuthContext> refresh) {
+  private Future<AuthContext> withDeadline(Future<AuthContext> refresh, Duration deadline) {
     Promise<AuthContext> bounded = Promise.promise();
-    var deadline = refreshDeadline();
-    var timerId = vertx.setTimer(deadline.toMillis(), id -> {
+    // Vert.x timers need at least 1ms
+    var timerId = vertx.setTimer(Math.max(1, deadline.toMillis()), id -> {
       var message = "The CCloud token refresh didn't finish within %s"
           .formatted(TimeUtil.humanReadableDuration(deadline));
       if (bounded.tryFail(new TimeoutException(message))) {
@@ -409,6 +428,23 @@ public class CCloudOAuthContext implements AuthContext {
       }
     });
     return bounded.future();
+  }
+
+  /**
+   * Wait for {@code running} to end, or fail once {@code deadlineNanos} passes.
+   */
+  private Future<Void> waitUntilSettled(InFlightRefresh running, long deadlineNanos) {
+    Promise<Void> waited = Promise.promise();
+    var left = Duration.ofNanos(deadlineNanos - System.nanoTime());
+    var timerId = vertx.setTimer(Math.max(1, left.toMillis()), id -> waited.tryFail(
+        new TimeoutException("Another CCloud token refresh didn't finish within %s"
+            .formatted(TimeUtil.humanReadableDuration(left)))
+    ));
+    running.settled().onComplete(done -> {
+      vertx.cancelTimer(timerId);
+      waited.tryComplete();
+    });
+    return waited.future();
   }
 
   /**
