@@ -355,7 +355,7 @@ public class CCloudOAuthContext implements AuthContext {
       Log.errorf(e, "Couldn't start the CCloud token refresh");
       if (countFailures) {
         // so it backs off, and counts toward giving up, like any other failed refresh
-        onFailedTokenRefresh().handle(e);
+        onFailedTokenRefresh(startedIn, startedAt).handle(e);
       }
       promise.fail(e);
       return promise.future();
