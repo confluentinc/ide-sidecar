@@ -381,6 +381,16 @@ public class CCloudConnectionState extends ConnectionState {
   }
 
   /**
+   * Drop the last healthy {@code check_jwt} result, so the next status refresh checks again; for
+   * when CCloud rejected a request, since the session may have been revoked.
+   */
+  public void forgetHealthyCheck() {
+    synchronized (checkLock) {
+      lastHealthyCheck.set(null);
+    }
+  }
+
+  /**
    * Free the slot {@code check} holds and record its result, unless a check for a newer token
    * replaced it, whose result is the one to keep.
    */
