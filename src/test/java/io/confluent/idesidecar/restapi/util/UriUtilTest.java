@@ -43,6 +43,8 @@ public class UriUtilTest {
     assertRedacted("f(a)?token=abc", "f(a)?<redacted>");
     assertRedacted("body \"?code=abc\" rejected", "body \"?<redacted>\" rejected");
     assertRedacted(
+        "body \"?access%5Ftoken=abc\" rejected", "body \"?<redacted>\" rejected");
+    assertRedacted(
         "HTTP Request to /x?y=1 failed, error id: abc",
         "HTTP Request to /x?<redacted> failed, error id: abc"
     );
