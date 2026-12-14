@@ -595,6 +595,18 @@ public class CCloudConnectionTest {
   }
 
   @Test
+  void shouldCheckJwtAgainOnceTheHealthyCheckIsForgotten() throws Exception {
+    var connectionState = signedInConnectionState(Future.succeededFuture(true));
+    awaitStatus(connectionState.refreshStatus());
+
+    // a proxied CCloud request was rejected, so the session may have been revoked
+    connectionState.forgetHealthyCheck();
+    awaitStatus(connectionState.refreshStatus());
+
+    verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
+  }
+
+  @Test
   void shouldUseTheLastHealthyCheckUntilTheIntervalEnds() throws Exception {
     // arrange
     var connectionState = signedInConnectionState(Future.succeededFuture(true));

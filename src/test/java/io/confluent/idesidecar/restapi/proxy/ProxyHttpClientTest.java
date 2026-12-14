@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.confluent.idesidecar.restapi.connections.CCloudConnectionState;
 import io.confluent.idesidecar.restapi.exceptions.Failure;
 import io.confluent.idesidecar.restapi.testutil.LogCapture;
 import io.confluent.idesidecar.restapi.util.RedactUrlsLogFilter;
@@ -30,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 // Quarkus, because the code under test logs through io.quarkus.logging.Log
 @QuarkusTest
@@ -168,6 +170,29 @@ class ProxyHttpClientTest {
       for (var cause = record.getThrown(); cause != null; cause = cause.getCause()) {
         assertFalse(String.valueOf(cause.getMessage()).contains("email="), cause.getMessage());
       }
+    }
+  }
+
+  @Test
+  void aRejectedCCloudRequestShouldForgetTheConnectionsHealthyCheck() throws Exception {
+    var server = vertx.createHttpServer()
+        .requestHandler(request -> request.response().setStatusCode(401).end())
+        .listen(0)
+        .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    try {
+      var connectionState = Mockito.mock(CCloudConnectionState.class);
+      var context = context("http://localhost:%d/kafka/v3/x".formatted(server.actualPort()));
+      context.setProxyRequestMethod(HttpMethod.GET);
+      context.setProxyRequestHeaders(MultiMap.caseInsensitiveMultiMap());
+      context.setConnectionState(connectionState);
+
+      new ProxyHttpClient<>(webClientFactory, vertx).send(context, TIMEOUT)
+          .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+
+      assertEquals(401, context.getProxyResponseStatusCode());
+      Mockito.verify(connectionState).forgetHealthyCheck();
+    } finally {
+      server.close();
     }
   }
 
