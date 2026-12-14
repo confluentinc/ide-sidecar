@@ -1494,6 +1494,34 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void aRefreshForAnotherOrganizationShouldNotStartWithTooLittleOfItsDeadlineLeft()
+      throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    Mockito.doReturn(Duration.ofSeconds(1)).when(authContext).refreshDeadline();
+    wireMock.resetRequests();
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(authContext.getRefreshToken().token());
+    // the running refresh frees the slot about 900ms in, near the end of the other one's 1s
+    serveSignInTokens("control-plane-token", "data-plane-token", 900);
+    var first = authContext.refresh(null);
+    Thread.sleep(50);
+
+    awaitFailure(authContext.refreshIgnoreFailures("org-2"));
+
+    awaitCompletion(first);
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+    // a refresh started then would outlive its caller and could still store tokens for org-2
+    Thread.sleep(500);
+    wireMock.verifyThat(
+        1,
+        WireMock.postRequestedFor(WireMock.urlEqualTo("/oauth/token"))
+            .withRequestBody(WireMock.containing("refresh_token="))
+    );
+  }
+
+  @Test
   void refreshThatFailsAfterItsDeadlineShouldCountOnce() throws Throwable {
     var authContext = signedInWithShortRefreshDeadline();
     wireMock.register(
