@@ -509,8 +509,8 @@ public class CCloudOAuthContext implements AuthContext {
     static final RefreshFailures NONE = new RefreshFailures(0, null, null);
 
     /**
-     * How long past its backoff a refresh can start before it begins a new run: well beyond any
-     * backoff or the wait for a refresh to finish.
+     * How late a refresh can start, or how long one can take, before it begins a new run: well
+     * beyond any backoff, the wait for another refresh to finish, or a refresh's own timeouts.
      */
     static final Duration NEW_RUN_OF_REFRESH_FAILURES_AFTER =
         CCloudOAuthConfig.TOKEN_REFRESH_MAX_BACKOFF.multipliedBy(5);
@@ -518,18 +518,25 @@ public class CCloudOAuthContext implements AuthContext {
     /**
      * The failures after one more, from a refresh that started at {@code startedAt} and failed at
      * {@code now}, with {@code random} in [0, 1) for the jitter. A refresh that started long after
-     * it was due, say once the laptop woke up, starts a new run, so time the sidecar wasn't
-     * running doesn't count toward giving up.
+     * it was due, or took far longer than any refresh can while the sidecar runs, spanned a sleep
+     * of the laptop, say. It starts a new run, so time the sidecar wasn't running doesn't count
+     * toward giving up.
      */
     RefreshFailures after(Instant startedAt, Instant now, double random) {
-      var resumed = nextAttemptAt != null
+      var sleptThrough = Duration.between(startedAt, now)
+          .compareTo(NEW_RUN_OF_REFRESH_FAILURES_AFTER) > 0;
+      var startedLate = nextAttemptAt != null
           && startedAt.isAfter(nextAttemptAt.plus(NEW_RUN_OF_REFRESH_FAILURES_AFTER));
-      var count = resumed ? 1 : attempts + 1;
-      return new RefreshFailures(
-          count,
-          resumed || firstFailedAt == null ? startedAt : firstFailedAt,
-          now.plus(refreshBackoff(count, random))
-      );
+      var count = sleptThrough || startedLate ? 1 : attempts + 1;
+      Instant first;
+      if (sleptThrough) {
+        first = now;
+      } else if (startedLate || firstFailedAt == null) {
+        first = startedAt;
+      } else {
+        first = firstFailedAt;
+      }
+      return new RefreshFailures(count, first, now.plus(refreshBackoff(count, random)));
     }
   }
 
