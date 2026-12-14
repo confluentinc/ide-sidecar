@@ -221,6 +221,22 @@ public class ExceptionMappers {
   }
 
   @ServerExceptionMapper
+  public Response mapCCloudTokenRefreshTimeoutException(
+      CCloudTokenRefreshTimeoutException exception) {
+    Failure failure = new Failure(
+        exception,
+        Status.GATEWAY_TIMEOUT,
+        "gateway_timeout", Status.GATEWAY_TIMEOUT.getReasonPhrase(),
+        uuidFactory.getRandomUuid(),
+        null);
+    return Response
+        .status(Status.GATEWAY_TIMEOUT)
+        .entity(failure)
+        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON)
+        .build();
+  }
+
+  @ServerExceptionMapper
   public Response mapProduceTimeoutException(ProduceTimeoutException exception) {
     var error = io.confluent.idesidecar.restapi.kafkarest.model.Error
         .builder()
