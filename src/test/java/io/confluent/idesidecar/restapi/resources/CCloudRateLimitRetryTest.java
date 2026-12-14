@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.matching.RequestPatternBuilder;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
@@ -237,6 +238,55 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
       );
     }
     wireMock.verifyThat(2, envListRequests());
+  }
+
+  @Test
+  void shouldRetryABodyless503AndSucceed() {
+    // arrange: one 503 with no body, as a gateway sends, then success
+    stubOne503ThenSuccess(WireMock.aResponse().withStatus(503));
+
+    queryGraphQLRaw(ENVIRONMENTS_QUERY)
+        .body("data.ccloudConnectionById.environments", hasSize(2));
+
+    wireMock.verifyThat(2, envListRequests());
+  }
+
+  @Test
+  void shouldRetryA503WithAnErrorBodyOfAnotherShapeAndSucceed() {
+    // arrange: one 503 whose message is an object rather than a string, then success
+    stubOne503ThenSuccess(
+        WireMock.aResponse()
+            .withStatus(503)
+            .withBody("{\"error_code\":503,\"message\":{\"detail\":\"busy\"}}")
+    );
+
+    queryGraphQLRaw(ENVIRONMENTS_QUERY)
+        .body("data.ccloudConnectionById.environments", hasSize(2));
+
+    wireMock.verifyThat(2, envListRequests());
+  }
+
+  private void stubOne503ThenSuccess(ResponseDefinitionBuilder unavailable) {
+    wireMock.register(
+        WireMock
+            .get(uriUtil.getPath(envListUri))
+            .withHeader("Authorization", equalTo("Bearer %s".formatted(bearerToken)))
+            .inScenario("env-unavailable")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(unavailable)
+            .willSetStateTo("recovered")
+    );
+    wireMock.register(
+        WireMock
+            .get(uriUtil.getPath(envListUri))
+            .withHeader("Authorization", equalTo("Bearer %s".formatted(bearerToken)))
+            .inScenario("env-unavailable")
+            .whenScenarioStateIs("recovered")
+            .willReturn(WireMock.aResponse()
+                .withStatus(200)
+                .withBody(loadResource("ccloud-resources-mock-responses/list-environments.json")))
+    );
+    wireMock.resetRequests();
   }
 
   @Test

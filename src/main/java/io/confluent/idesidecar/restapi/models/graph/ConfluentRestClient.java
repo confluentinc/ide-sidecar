@@ -516,10 +516,10 @@ public abstract class ConfluentRestClient {
           return new ResourceFetchingException(error, action);
         }
       }
-    } catch (IOException e) {
-      // not JSON, which the caller reports
-      Log.debugf("Response payload from %s isn't JSON: %s", UriUtil.withoutQuery(url),
-          e.getMessage());
+    } catch (IOException | IllegalArgumentException e) {
+      // no body, not JSON, or an error of another shape, which the caller reports
+      Log.debugf("Response payload from %s isn't an error we can read: %s",
+          UriUtil.withoutQuery(url), e.getMessage());
     }
     return null;
   }
