@@ -347,7 +347,8 @@ public class CCloudOAuthContext implements AuthContext {
       }
       // one for another organization, or one that already failed its deadline but is still
       // running: start a new refresh once it ends, if this caller has time left to finish one;
-      // a refresh started with less would outlive its caller and could still store tokens
+      // a refresh that outlives its caller can still store tokens, and starting with at least
+      // half the deadline makes that unlikely, though a slow CCloud can still cause it
       return waitUntilSettled(running, deadlineNanos)
           .compose(done -> {
             var left = Duration.ofNanos(deadlineNanos - System.nanoTime());
