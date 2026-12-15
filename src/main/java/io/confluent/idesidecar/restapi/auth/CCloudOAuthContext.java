@@ -343,7 +343,8 @@ public class CCloudOAuthContext implements AuthContext {
     if (running != null) {
       if (Objects.equals(running.organizationId(), organizationId)
           && !running.future().failed()) {
-        return running.future();
+        // it may have started for a caller with a later deadline than this one
+        return joinUntil(running.future(), deadlineNanos);
       }
       // one for another organization, or one that already failed its deadline but is still
       // running: start a new refresh once it ends, if this caller has time left to finish one;
@@ -416,10 +417,9 @@ public class CCloudOAuthContext implements AuthContext {
     Promise<AuthContext> bounded = Promise.promise();
     // Vert.x timers need at least 1ms
     var timerId = vertx.setTimer(Math.max(1, deadline.toMillis()), id -> {
-      var message = "The CCloud token refresh didn't finish within its %s deadline"
-          .formatted(TimeUtil.humanReadableDuration(refreshDeadline()));
-      if (bounded.tryFail(new TimeoutException(message))) {
-        Log.error(message);
+      var timeout = deadlineMissed();
+      if (bounded.tryFail(timeout)) {
+        Log.error(timeout.getMessage());
       }
     });
     refresh.onComplete(result -> {
@@ -435,6 +435,37 @@ public class CCloudOAuthContext implements AuthContext {
       }
     });
     return bounded.future();
+  }
+
+  /**
+   * Wait for a refresh another caller started, failing once {@code deadlineNanos} passes. The
+   * refresh itself keeps going for the caller that started it.
+   */
+  private Future<AuthContext> joinUntil(Future<AuthContext> running, long deadlineNanos) {
+    Promise<AuthContext> joined = Promise.promise();
+    var left = Duration.ofNanos(deadlineNanos - System.nanoTime());
+    var timerId = vertx.setTimer(Math.max(1, left.toMillis()), id -> {
+      var timeout = deadlineMissed();
+      if (joined.tryFail(timeout)) {
+        Log.error(timeout.getMessage());
+      }
+    });
+    running.onComplete(result -> {
+      vertx.cancelTimer(timerId);
+      if (result.succeeded()) {
+        joined.tryComplete(result.result());
+      } else {
+        joined.tryFail(result.cause());
+      }
+    });
+    return joined.future();
+  }
+
+  private TimeoutException deadlineMissed() {
+    return new TimeoutException(
+        "The CCloud token refresh didn't finish within its %s deadline"
+            .formatted(TimeUtil.humanReadableDuration(refreshDeadline()))
+    );
   }
 
   /**
