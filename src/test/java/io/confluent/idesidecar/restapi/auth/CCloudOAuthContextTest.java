@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.stream.IntStream;
@@ -1522,6 +1523,38 @@ class CCloudOAuthContextTest {
   }
 
   @Test
+  void aCallerJoiningAnotherCallersRefreshShouldStopWaitingAtItsOwnDeadline() throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var deadline = new AtomicReference<>(Duration.ofSeconds(5));
+    Mockito.doAnswer(invocation -> deadline.get()).when(authContext).refreshDeadline();
+    var rotated = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+        authContext.getRefreshToken().token()
+    );
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(rotated.refresh_token());
+    serveSignInTokens("control-plane-token", "data-plane-token");
+    // the first refresh frees the slot about 300ms in, and org-2's runs well past the joining
+    // caller's 1s deadline
+    serveSessionsWithDelays(300, 2_000);
+    var first = authContext.refresh(null);
+    // waits for the first refresh, then starts org-2's with its own 5s deadline
+    var starter = authContext.refreshIgnoreFailures("org-2");
+    deadline.set(Duration.ofSeconds(1));
+    var started = System.nanoTime();
+
+    // waits too, then finds org-2's refresh running and joins it
+    var joined = authContext.refreshIgnoreFailures("org-2");
+    awaitCompletion(joined);
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 1_500, "waited past its 1s deadline: " + elapsed);
+    assertInstanceOf(TimeoutException.class, joined.cause());
+    awaitCompletion(first);
+    awaitCompletion(starter);
+  }
+
+  @Test
   void refreshThatFailsAfterItsDeadlineShouldCountOnce() throws Throwable {
     var authContext = signedInWithShortRefreshDeadline();
     wireMock.register(
@@ -1596,6 +1629,38 @@ class CCloudOAuthContextTest {
                 .withStatus(201)
                 .withBody("{\"error\":null,\"regional_token\":\"r\",\"token\":\"%s\"}"
                     .formatted(dataPlaneJwt)))
+    );
+  }
+
+  /**
+   * Answer the first control-plane token request after {@code firstDelayMs}, and later ones
+   * after {@code laterDelayMs}.
+   */
+  private void serveSessionsWithDelays(int firstDelayMs, int laterDelayMs) {
+    var session = loadResource("ccloud-oauth-mock-responses/control-plane-token.json")
+        .replace("\"token\": \"foo\"", "\"token\": \"control-plane-token\"");
+    wireMock.register(
+        WireMock.post("/api/sessions")
+            .inScenario("sessions")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willSetStateTo("later")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                .withFixedDelay(firstDelayMs)
+                .withHeader("Set-Cookie", "auth_token=control-plane-token")
+                .withBody(session))
+    );
+    wireMock.register(
+        WireMock.post("/api/sessions")
+            .inScenario("sessions")
+            .whenScenarioStateIs("later")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                .withFixedDelay(laterDelayMs)
+                .withHeader("Set-Cookie", "auth_token=control-plane-token")
+                .withBody(session))
     );
   }
 
