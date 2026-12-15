@@ -15,6 +15,7 @@ import io.confluent.idesidecar.restapi.util.CCloud;
 import io.confluent.idesidecar.restapi.util.CCloudHttpSender;
 import io.confluent.idesidecar.restapi.util.ObjectMapperFactory;
 import io.confluent.idesidecar.restapi.util.RateLimitState;
+import io.confluent.idesidecar.restapi.util.TimeUtil;
 import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.quarkus.arc.Arc;
@@ -34,11 +35,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock.ReadLock;
@@ -73,6 +77,10 @@ public class CCloudOAuthContext implements AuthContext {
 
   // session checks in a row that CCloud rejected; signing in starts a new run
   private final AtomicInteger rejectedChecks = new AtomicInteger();
+
+  // goes up with each sign-in and reset, so a refresh's failure from before one isn't counted
+  // against the session after it
+  private final AtomicLong session = new AtomicLong();
   private final UriUtil uriUtil = new UriUtil();
   private final WebClientFactory webClientFactory;
   private final CCloudHttpSender httpSender;
@@ -270,11 +278,13 @@ public class CCloudOAuthContext implements AuthContext {
   public Future<AuthContext> refresh(String organizationId) {
     writeLock.lock();
     try {
+      var startedIn = session.get();
+      var startedAt = now();
       return bareRefresh(organizationId)
           // Reset any existing error related to token refresh flow
           .onSuccess(onSuccessfulTokenRefresh())
           // Persist error related to token refresh flow
-          .onFailure(onFailedTokenRefresh());
+          .onFailure(onFailedTokenRefresh(startedIn, startedAt));
     } finally {
       writeLock.unlock();
     }
@@ -297,6 +307,7 @@ public class CCloudOAuthContext implements AuthContext {
   public void reset() {
     writeLock.lock();
     try {
+      session.incrementAndGet();
       tokens.updateAndGet(oldTokens -> new Tokens());
       rejectedChecks.set(0);
     } finally {
@@ -351,16 +362,20 @@ public class CCloudOAuthContext implements AuthContext {
           .compose(response -> this.processTokenExchangeResponse(response, ccloudOrganizationId))
           .map(CCloudOAuthContext.class::cast)
           .onSuccess(result -> {
+            session.incrementAndGet();
             // a new session starts a new run of rejected checks
             rejectedChecks.set(0);
             // Reset any existing errors
             tokens.updateAndGet(oldTokens ->
-                oldTokens.withErrors(
-                    oldTokens.errors
-                        .withoutSignIn()
-                        .withoutTokenRefresh()
-                        .withoutAuthStatusCheck()
-                )
+                oldTokens
+                    .withErrors(
+                        oldTokens.errors
+                            .withoutSignIn()
+                            .withoutTokenRefresh()
+                            .withoutAuthStatusCheck()
+                    )
+                    // a new sign-in starts with no failed refreshes
+                    .withSuccessfulTokenRefreshAttempt()
             );
             Log.infof(
                 "User has successfully authenticated with CCloud (email=%s,organization_id=%s).",
@@ -378,11 +393,10 @@ public class CCloudOAuthContext implements AuthContext {
 
   /**
    * Check if we should attempt a token refresh. We will attempt a token refresh iff: (1) The
-   * refresh token is valid and has not yet reached its absolute lifetime, (2) we have not yet
-   * attempted more than
-   * <code>ide-sidecar.connections.ccloud.refresh-token.max-refresh-attempts</code>
-   * token refresh attempts, and (3) at least one token of the connection will expire before the
-   * next run of this job.
+   * refresh token is valid and has not yet reached its absolute lifetime, (2) no failed refresh
+   * has made the connection fail (see {@link #isTransientRefreshFailure}), (3) we're not still
+   * waiting out the backoff after a failed refresh, and (4) at least one token of the connection
+   * will expire before the next run of this job.
    *
    * @return if we should attempt the token refresh.
    */
@@ -390,14 +404,17 @@ public class CCloudOAuthContext implements AuthContext {
     readLock.lock();
     try {
       // Perform token refresh only if auth context will expire before next run of this job
-      var now = Instant.now();
+      var now = now();
       var expiresAt = expiresAt();
       var nextExecution = now.plus(CCloudOAuthConfig.TOKEN_REFRESH_INTERVAL_SECONDS);
       var atLeastOneTokenWillExpireBeforeNextRun = expiresAt.isPresent()
           && expiresAt.get().compareTo(nextExecution) < 0;
+      var nextAttemptAt = tokens.get().refreshFailures.nextAttemptAt();
+      var backingOff = nextAttemptAt != null && now.isBefore(nextAttemptAt);
 
       return !hasReachedEndOfLifetime()
           && !hasNonTransientError()
+          && !backingOff
           && atLeastOneTokenWillExpireBeforeNextRun;
     } finally {
       readLock.unlock();
@@ -428,7 +445,7 @@ public class CCloudOAuthContext implements AuthContext {
    */
   public boolean hasReachedEndOfLifetime() {
     var endOfLifetime = getEndOfLifetime();
-    return endOfLifetime != null && Instant.now().compareTo(endOfLifetime) >= 0;
+    return endOfLifetime != null && now().compareTo(endOfLifetime) >= 0;
   }
 
   public UserDetails getUser() {
@@ -465,12 +482,142 @@ public class CCloudOAuthContext implements AuthContext {
   }
 
   public Integer getFailedTokenRefreshAttempts() {
-    return tokens.get().failedTokenRefreshAttempts;
+    return tokens.get().refreshFailures.attempts();
   }
 
-  private Handler<Throwable> onFailedTokenRefresh() {
-    return failure ->
-        tokens.updateAndGet(oldTokens -> oldTokens.withFailedTokenRefreshAttempt(failure));
+  /**
+   * When the next token refresh may start after a failed one, or empty if the last one didn't
+   * fail.
+   */
+  Optional<Instant> getNextTokenRefreshAttemptAt() {
+    return Optional.ofNullable(tokens.get().refreshFailures.nextAttemptAt());
+  }
+
+  /**
+   * The current time, read through a method so tests can control it.
+   */
+  Instant now() {
+    return Instant.now();
+  }
+
+  /**
+   * Consecutive failed token refreshes since the last successful one or sign-in, when the first
+   * of them failed, and when the next attempt may start.
+   */
+  record RefreshFailures(int attempts, Instant firstFailedAt, Instant nextAttemptAt) {
+
+    static final RefreshFailures NONE = new RefreshFailures(0, null, null);
+
+    /**
+     * How late a refresh can start, or how long one can take, before it begins a new run: well
+     * beyond any backoff, the wait for another refresh to finish, or a refresh's own timeouts.
+     */
+    static final Duration NEW_RUN_OF_REFRESH_FAILURES_AFTER =
+        CCloudOAuthConfig.TOKEN_REFRESH_MAX_BACKOFF.multipliedBy(5);
+
+    /**
+     * The failures after one more, from a refresh that started at {@code startedAt} and failed at
+     * {@code now}, with {@code random} in [0, 1) for the jitter. A refresh that started long after
+     * it was due, or took far longer than any refresh can while the sidecar runs, spanned a sleep
+     * of the laptop, say. It starts a new run, so time the sidecar wasn't running doesn't count
+     * toward giving up.
+     */
+    RefreshFailures after(Instant startedAt, Instant now, double random) {
+      var sleptThrough = Duration.between(startedAt, now)
+          .compareTo(NEW_RUN_OF_REFRESH_FAILURES_AFTER) > 0;
+      var startedLate = nextAttemptAt != null
+          && startedAt.isAfter(nextAttemptAt.plus(NEW_RUN_OF_REFRESH_FAILURES_AFTER));
+      var count = sleptThrough || startedLate ? 1 : attempts + 1;
+      Instant first;
+      if (sleptThrough) {
+        first = now;
+      } else if (startedLate || firstFailedAt == null) {
+        first = startedAt;
+      } else {
+        first = firstFailedAt;
+      }
+      return new RefreshFailures(count, first, now.plus(refreshBackoff(count, random)));
+    }
+  }
+
+  /**
+   * How long to wait after the given number of consecutive failed refreshes: the initial backoff,
+   * multiplied for each failure after the first and capped, plus up to the jitter factor on top.
+   */
+  static Duration refreshBackoff(int failedAttempts, double random) {
+    var millis = Math.min(
+        CCloudOAuthConfig.TOKEN_REFRESH_MAX_BACKOFF.toMillis(),
+        CCloudOAuthConfig.TOKEN_REFRESH_INITIAL_BACKOFF.toMillis()
+            * Math.pow(CCloudOAuthConfig.TOKEN_REFRESH_BACKOFF_MULTIPLIER, failedAttempts - 1)
+    );
+    return Duration.ofMillis(
+        Math.round(millis * (1 + CCloudOAuthConfig.TOKEN_REFRESH_JITTER_FACTOR * random))
+    );
+  }
+
+  /**
+   * Whether a failed refresh should be retried: not after the attempt limit or once the failures
+   * have gone on longer than the budget, and never for a refresh token the server rejected.
+   */
+  static boolean isTransientRefreshFailure(
+      RefreshFailures failures,
+      Throwable error,
+      Instant now
+  ) {
+    var message = error.getMessage();
+    return failures.attempts() < CCloudOAuthConfig.MAX_TOKEN_REFRESH_ATTEMPTS
+        && Duration.between(failures.firstFailedAt(), now)
+            .compareTo(CCloudOAuthConfig.TOKEN_REFRESH_FAILURE_BUDGET) < 0
+        && (message == null || !message.contains("Unknown or invalid refresh token."));
+  }
+
+  /**
+   * The error a failed refresh records: the failure's own message while refreshes will be
+   * retried, and why they stopped once they won't.
+   */
+  static String refreshFailureMessage(RefreshFailures failures, Throwable error, Instant now) {
+    if (isTransientRefreshFailure(failures, error, now)) {
+      return error.getMessage();
+    }
+    var elapsed = Duration.between(failures.firstFailedAt(), now);
+    return ("Gave up refreshing the Confluent Cloud tokens after %d failed %s%s; "
+        + "sign in again. Last error: %s").formatted(
+        failures.attempts(),
+        failures.attempts() == 1 ? "attempt" : "attempts",
+        // an immediate rejection took no time worth naming
+        elapsed.toSeconds() < 1 ? "" : " over " + TimeUtil.humanReadableDuration(elapsed),
+        error.getMessage()
+    );
+  }
+
+  /**
+   * Count a failed refresh that started in {@code startedIn} at {@code startedAt}, unless a sign-in
+   * or reset has started another session since.
+   */
+  private Handler<Throwable> onFailedTokenRefresh(long startedIn, Instant startedAt) {
+    return failure -> {
+      // outside the update, whose function AtomicReference may re-apply under contention
+      var now = now();
+      var random = ThreadLocalRandom.current().nextDouble();
+      var before = new AtomicReference<Tokens>();
+      var after = tokens.updateAndGet(oldTokens -> {
+        before.set(oldTokens);
+        return session.get() == startedIn
+            ? oldTokens.withFailedTokenRefreshAttempt(failure, startedAt, now, random)
+            : oldTokens;
+      });
+      if (after == before.get()) {
+        Log.debugf("Ignoring a CCloud token refresh that failed after a new sign-in: %s",
+            failure.getMessage());
+        return;
+      }
+      var gaveUp = after.errors.tokenRefresh();
+      var gaveUpBefore = before.get().errors.tokenRefresh();
+      if (gaveUp != null && Boolean.FALSE.equals(gaveUp.isTransient())
+          && (gaveUpBefore == null || !Boolean.FALSE.equals(gaveUpBefore.isTransient()))) {
+        Log.errorf(failure, "%s", gaveUp.message());
+      }
+    };
   }
 
   private Handler<AuthContext> onSuccessfulTokenRefresh() {
@@ -544,14 +691,29 @@ public class CCloudOAuthContext implements AuthContext {
         .putHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_FORM_URLENCODED)
         .sendBuffer(Buffer.buffer(requestBody)))
         .map(response -> {
+          var status = response.statusCode();
+          var failed = status < 200 || status >= 300;
+          IdTokenExchangeResponse answer;
           try {
-            return OBJECT_MAPPER.readValue(response.bodyAsString(), IdTokenExchangeResponse.class);
-          } catch (JsonProcessingException e) {
+            answer = OBJECT_MAPPER.readValue(response.bodyAsString(), IdTokenExchangeResponse.class);
+          } catch (JsonProcessingException | IllegalArgumentException e) {
             throw new CCloudAuthenticationFailedException(
-                "Could not parse the response from Confluent Cloud when retrieving the ID token.",
+                failed
+                    ? failedAnswerMessage(status)
+                    : "Could not parse the response from Confluent Cloud when retrieving the ID"
+                        + " token.",
                 e);
           }
+          // an OAuth error (RFC 6749 5.2) says why; any other failed answer only has its status
+          if (failed && (answer.error() == null || answer.error().isNull())) {
+            throw new CCloudAuthenticationFailedException(failedAnswerMessage(status));
+          }
+          return answer;
         });
+  }
+
+  private static String failedAnswerMessage(int status) {
+    return "Confluent Cloud answered HTTP %d when retrieving the ID token.".formatted(status);
   }
 
   /**
@@ -578,15 +740,32 @@ public class CCloudOAuthContext implements AuthContext {
               idTokenExchangeResponse.error().asText(),
               idTokenExchangeResponse.errorDescription().asText()));
     }
+    var refreshToken = idTokenExchangeResponse.refreshToken();
+    if (refreshToken == null || refreshToken.isBlank()) {
+      // say, a 5xx with a JSON body that isn't an OAuth error: storing its missing refresh token
+      // would make every later refresh fail and force a new sign-in
+      throw new CCloudAuthenticationFailedException(
+          "Confluent Cloud's answer when retrieving the ID token had no refresh token.");
+    }
 
     final var now = Instant.now();
+    // expires_in is the access token's lifetime (RFC 6749 5.1); use the connection's end of life
     tokens.updateAndGet(oldTokens ->
         oldTokens.withRefreshToken(
             new Token(
                 idTokenExchangeResponse.refreshToken(),
-                now.plusSeconds(idTokenExchangeResponse.expiresIn())
+                oldTokens.endOfLifetime != null
+                    ? oldTokens.endOfLifetime
+                    : now.plus(CCloudOAuthConfig.CCLOUD_REFRESH_TOKEN_ABSOLUTE_LIFETIME)
             )
         ));
+
+    // only after storing the refresh token: CCloud rotates them, so the old one may be dead
+    var idToken = idTokenExchangeResponse.idToken();
+    if (idToken == null || idToken.isBlank()) {
+      throw new CCloudAuthenticationFailedException(
+          "Confluent Cloud's answer when retrieving the ID token had no ID token.");
+    }
 
     var request = new ExchangeControlPlaneTokenRequest(
         idTokenExchangeResponse.idToken(), ccloudOrganizationId);
@@ -731,7 +910,7 @@ public class CCloudOAuthContext implements AuthContext {
       OrganizationDetails organization,
       Instant endOfLifetime,
       AuthErrors errors,
-      Integer failedTokenRefreshAttempts
+      RefreshFailures refreshFailures
   ) {
 
     Tokens() {
@@ -743,7 +922,7 @@ public class CCloudOAuthContext implements AuthContext {
           null,
           null,
           new AuthErrors(),
-          0);
+          RefreshFailures.NONE);
     }
 
     Optional<Instant> expiresAt() {
@@ -763,7 +942,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withControlPlaneToken(Token controlPlaneToken) {
@@ -775,7 +954,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withDataPlaneToken(Token dataPlaneToken) {
@@ -787,7 +966,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withUser(UserDetails user) {
@@ -799,7 +978,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withOrganization(OrganizationDetails organization) {
@@ -811,7 +990,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withEndOfLifetime(Instant endOfLifetime) {
@@ -823,7 +1002,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withErrors(AuthErrors errors) {
@@ -835,7 +1014,7 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           errors,
-          failedTokenRefreshAttempts);
+          refreshFailures);
     }
 
     Tokens withSuccessfulTokenRefreshAttempt() {
@@ -848,14 +1027,17 @@ public class CCloudOAuthContext implements AuthContext {
           endOfLifetime,
           // Reset any errors related to the token refresh
           errors.withoutTokenRefresh(),
-          // Reset the number of failed token refresh attempts
-          0);
+          // Reset the failed token refresh attempts and their backoff
+          RefreshFailures.NONE);
     }
 
-    Tokens withFailedTokenRefreshAttempt(Throwable error) {
-      boolean isTransient =
-          failedTokenRefreshAttempts < CCloudOAuthConfig.MAX_TOKEN_REFRESH_ATTEMPTS
-              && !error.getMessage().contains("Unknown or invalid refresh token.");
+    Tokens withFailedTokenRefreshAttempt(
+        Throwable error,
+        Instant startedAt,
+        Instant now,
+        double random
+    ) {
+      var failures = refreshFailures.after(startedAt, now, random);
       return new Tokens(
           refreshToken,
           controlPlaneToken,
@@ -864,9 +1046,11 @@ public class CCloudOAuthContext implements AuthContext {
           organization,
           endOfLifetime,
           // Add error related to the token refresh
-          errors.withTokenRefresh(error.getMessage(), isTransient),
-          // Bump the number of failed token refresh attempts
-          failedTokenRefreshAttempts + 1);
+          errors.withTokenRefresh(
+              refreshFailureMessage(failures, error, now),
+              isTransientRefreshFailure(failures, error, now)
+          ),
+          failures);
     }
   }
 
