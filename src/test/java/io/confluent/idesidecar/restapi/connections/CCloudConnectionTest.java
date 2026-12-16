@@ -464,7 +464,7 @@ public class CCloudConnectionTest {
     var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
     var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
     refreshStatus(connectionState);
-    when(authContext.checkAuthenticationStatus())
+    when(authContext.checkAuthenticationStatus(any()))
         .thenReturn(Future.failedFuture(new SessionCheckSupersededException()));
 
     var afterReplacement = refreshStatus(connectionState);
