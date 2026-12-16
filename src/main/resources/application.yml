@@ -253,6 +253,20 @@ ide-sidecar:
       - Accept-Encoding
   webclient:
     connect-timeout-seconds: 10
+    # How long a whole request may take, from getting a connection to the end of the response
+    request-timeout-seconds: 20
+    # Backstop that closes a connection after this long with a request in flight and no traffic;
+    # raised to 30s above the longest request timeout if set lower
+    idle-timeout-seconds: 90
+    # CCloud consume may hold the request open while there are no records; provisional, since how
+    # long it holds hasn't been measured yet
+    ccloud-consume-timeout-seconds: 60
+    # Flink gateway requests (statements, their results, workspaces): creating a statement hit the
+    # default request timeout in end-to-end runs. Provisional, since no successful creation has
+    # been timed. Keep the extension's own limit on these routes above this. The extension sets
+    # this at startup from FLINK_GATEWAY_PROXY_TIMEOUT_SECONDS in confluentinc/vscode's
+    # src/sidecar/constants.ts: when this default changes, change that constant too, and the reverse
+    ccloud-flink-timeout-seconds: 60
   schema-fetch-error-ttl: 30
   schema-fetch-timeout-ms: 10000
   # under the extension's 30s REST timeout
@@ -301,7 +315,7 @@ quarkus:
   jackson:
     fail-on-unknown-properties: true
   native:
-    additional-build-args: --report-unsupported-elements-at-runtime,--initialize-at-run-time=io.confluent.idesidecar.restapi.auth.CCloudOAuthConfig\,io.confluent.idesidecar.restapi.auth.CCloudOAuthContext\,io.confluent.ide.sidecar.restapi.util.WebClientFactory\,org.apache.kafka.common.security.authenticator.SaslClientAuthenticator\,org.apache.avro.file.DataFileWriter\,io.confluent.kafka.schemaregistry.avro.AvroSchemaUtils\,com.github.luben.zstd\,org.xerial.snappy\,io.confluent.idesidecar.restapi.application.SnappyNativeLoader\,io.confluent.idesidecar.restapi.models.graph.RealCCloudFetcher\,io.confluent.idesidecar.websocket.proxy.ProxyContext\,io.confluent.idesidecar.restapi.proxy.FlinkDataPlaneProxyProcessor\,com.google.protobuf.UnsafeUtil\,com.google.protobuf.Utf8
+    additional-build-args: --report-unsupported-elements-at-runtime,--initialize-at-run-time=io.confluent.idesidecar.restapi.auth.CCloudOAuthConfig\,io.confluent.idesidecar.restapi.auth.CCloudOAuthContext\,io.confluent.idesidecar.restapi.util.WebClientFactory\,org.apache.kafka.common.security.authenticator.SaslClientAuthenticator\,org.apache.avro.file.DataFileWriter\,io.confluent.kafka.schemaregistry.avro.AvroSchemaUtils\,com.github.luben.zstd\,org.xerial.snappy\,io.confluent.idesidecar.restapi.application.SnappyNativeLoader\,io.confluent.idesidecar.restapi.models.graph.RealCCloudFetcher\,io.confluent.idesidecar.websocket.proxy.ProxyContext\,io.confluent.idesidecar.restapi.proxy.FlinkDataPlaneProxyProcessor\,com.google.protobuf.UnsafeUtil\,com.google.protobuf.Utf8
     march: compatibility
     resources:
       includes: libs/**/*,templates/callback.html,templates/callback_failure.html,templates/default.html,templates/reset_password.html
