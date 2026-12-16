@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.client.WireMock;
+import io.confluent.idesidecar.restapi.connections.CCloudConnectionState;
 import io.confluent.idesidecar.restapi.connections.ConnectionStateManager;
 import io.confluent.idesidecar.restapi.credentials.ApiKeyAndSecret;
 import io.confluent.idesidecar.restapi.credentials.ApiSecret;
@@ -52,12 +53,14 @@ import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import io.restassured.parsing.Parser;
 import io.restassured.response.ValidatableResponse;
+import io.vertx.core.Future;
 import io.vertx.junit5.VertxTestContext;
 import io.vertx.junit5.VertxTestContext.ExecutionBlock;
 import jakarta.inject.Inject;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterEach;
@@ -879,6 +882,40 @@ public class ConnectionsResourceTest {
   }
 
   @Test
+  void updateConnectionCCloudOrganizationShouldAnswer504WhenTheTokenRefreshTimesOut()
+      throws Exception {
+    var connectionId = "c1";
+    ccloudTestUtil.createAuthedCCloudConnection(
+        connectionId,
+        "Connection 1",
+        "Development Org",
+        null
+    );
+    var connectionState =
+        (CCloudConnectionState) connectionStateManager.getConnectionState(connectionId);
+    var oauthContext = Mockito.spy(connectionState.getOauthContext());
+    Mockito.doReturn(Future.failedFuture(new TimeoutException(
+        "The CCloud token refresh didn't finish within its 1m 30s deadline"
+    ))).when(oauthContext).refreshIgnoreFailures("slow-org-id");
+    var field = CCloudConnectionState.class.getDeclaredField("oauthContext");
+    field.setAccessible(true);
+    field.set(connectionState, oauthContext);
+    var connectionSpec = connectionStateManager.getConnectionSpec(connectionId);
+
+    given()
+        .contentType(ContentType.JSON)
+        .body(connectionSpec.withCCloudConfig(new CCloudConfig("slow-org-id", null)))
+        .when().put("/gateway/v1/connections/{id}", connectionSpec.id())
+        .then()
+        .statusCode(504)
+        .body("errors.size()", is(1))
+        .body("errors[0].title", is("Gateway Timeout"))
+        .body("errors[0].detail", startsWith(
+            "Confluent Cloud didn't finish the token refresh in time; try again."
+        ));
+  }
+
+  @Test
   void updateConnectionCCloudOrganizationToDefault() {
     // Start with non-default org
     var connectionId = "c1";
@@ -1010,7 +1047,7 @@ public class ConnectionsResourceTest {
                             "credentials": {
                                 "hash_algorithm": "SCRAM_SHA_256",
                                 "scram_password" : "pass"
-                
+
                             },
                             "ssl": {
                                 "enabled": true
