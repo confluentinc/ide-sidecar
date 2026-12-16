@@ -3,6 +3,7 @@ package io.confluent.idesidecar.restapi.kafkarest;
 import com.google.protobuf.ByteString;
 import io.confluent.kafka.schemaregistry.client.SchemaRegistryClient;
 import io.soabase.recordbuilder.core.RecordBuilder;
+import java.time.Instant;
 import java.util.Optional;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.RecordMetadata;
@@ -25,14 +26,17 @@ public record ProduceContext(
     Optional<SchemaManager.RegisteredSchema> valueSchema,
     ByteString serializedKey,
     ByteString serializedValue,
-    RecordMetadata recordMetadata
+    RecordMetadata recordMetadata,
+    // when the whole request must be done
+    Instant deadline
 ) implements ProduceContextBuilder.With {
 
   public static ProduceContext fromRequest(
       String connectionId,
       String clusterId,
       String topicName,
-      ProduceRequest produceRequest
+      ProduceRequest produceRequest,
+      Instant deadline
   ) {
     return ProduceContextBuilder.ProduceContext(
         connectionId,
@@ -45,7 +49,8 @@ public record ProduceContext(
         Optional.empty(),
         null,
         null,
-        null
+        null,
+        deadline
     );
   }
 }

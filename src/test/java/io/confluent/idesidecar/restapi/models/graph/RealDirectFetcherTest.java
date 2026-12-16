@@ -1,6 +1,7 @@
 package io.confluent.idesidecar.restapi.models.graph;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -11,6 +12,7 @@ import static org.mockito.Mockito.times;
 
 import io.confluent.idesidecar.restapi.cache.MockSchemaRegistryClient;
 import io.confluent.idesidecar.restapi.clients.SchemaRegistryClient;
+import io.confluent.idesidecar.restapi.clients.SidecarRestService;
 import io.confluent.idesidecar.restapi.connections.ConnectionStateManager;
 import io.confluent.idesidecar.restapi.connections.DirectConnectionState;
 import io.confluent.idesidecar.restapi.exceptions.ConnectionNotFoundException;
@@ -26,6 +28,10 @@ import io.smallrye.mutiny.helpers.test.UniAssertSubscriber;
 import jakarta.inject.Inject;
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.DescribeClusterResult;
 import org.apache.kafka.common.KafkaFuture;
@@ -377,6 +383,36 @@ public class RealDirectFetcherTest {
 
       // Then the cluster will be null
       assertNull(srCluster.await().atMost(ONE_SECOND));
+    }
+
+    @Test
+    void shouldLookUpTheSchemaRegistryUnderTheConnectionTimeout() throws Exception {
+      // a Schema Registry that trickles its answer is cut off only under a deadline
+      var deadline = new AtomicReference<Optional<Instant>>();
+      var mockSrClient = mock(SchemaRegistryClient.class);
+      when(mockSrClient.getSchemaTypes()).thenAnswer(invocation -> {
+        deadline.set(SidecarRestService.currentDeadline());
+        return List.of("AVRO");
+      });
+      var connection = new DirectConnectionState(NO_KAFKA_SPEC, null) {
+        @Override
+        public boolean isSchemaRegistryConnected() {
+          return true;
+        }
+
+        @Override
+        protected SchemaRegistryClient createSchemaRegistryClient(
+            ConnectionSpec.SchemaRegistryConfig config) {
+          return mockSrClient;
+        }
+      };
+      when(connections.getConnectionState(eq(CONNECTION_ID))).thenReturn(connection);
+      var latest = Instant.now().plus(DirectConnectionState.TIMEOUT);
+
+      directFetcher.getSchemaRegistry(CONNECTION_ID).await().atMost(ONE_SECOND);
+
+      assertTrue(deadline.get().isPresent(), "looked up with no deadline");
+      assertFalse(deadline.get().get().isAfter(latest.plusSeconds(1)), deadline.get().toString());
     }
 
     @Test
