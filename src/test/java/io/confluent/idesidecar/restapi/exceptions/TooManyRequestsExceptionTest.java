@@ -18,11 +18,26 @@ class TooManyRequestsExceptionTest {
   }
 
   @Test
+  void shouldLeaveTheQueryStringOutOfTheMessage() {
+    var ex = new TooManyRequestsException(
+        "https://api.confluent.cloud/api/org/v2/environments?page_token=abc", 5);
+
+    assertEquals(
+        "Too Many Requests (HTTP 429) from https://api.confluent.cloud/api/org/v2/environments"
+            + " (retry-after: 5s)",
+        ex.getMessage()
+    );
+  }
+
+  @Test
   void shouldDefaultRetryAfterToNegativeOne() {
     var ex = new TooManyRequestsException("https://api.confluent.cloud/api/org/v2/environments");
 
     assertEquals(-1, ex.getRetryAfterSeconds());
-    assertTrue(ex.getMessage().contains("-1s"));
+    assertEquals(
+        "Too Many Requests (HTTP 429) from https://api.confluent.cloud/api/org/v2/environments",
+        ex.getMessage()
+    );
   }
 
   @Test
