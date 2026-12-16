@@ -40,11 +40,11 @@ public class UriUtil {
 
   /**
    * A {@code ?} or {@code #} after other text, or one that starts a {@code key=value} (the key
-   * maybe percent-encoded), to the next whitespace, double quote or angle bracket. An apostrophe is
-   * valid in a URL, so it doesn't end one.
+   * maybe percent- or form-encoded), to the next whitespace, double quote or angle bracket. An
+   * apostrophe is valid in a URL, so it doesn't end one.
    */
   private static final Pattern QUERY_OR_FRAGMENT =
-      Pattern.compile("(?:(?<=[^\\s\"<>])|(?=[?#][\\w.%-]+=))([?#])[^\\s\"<>]+");
+      Pattern.compile("(?:(?<=[^\\s\"<>])|(?=[?#][\\w.%+-]+=))([?#])[^\\s\"<>]+");
 
   /**
    * {@code text} with the user info, query string and fragment of each URL in it left out, for an
