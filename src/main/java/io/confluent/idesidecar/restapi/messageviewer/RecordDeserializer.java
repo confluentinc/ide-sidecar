@@ -86,7 +86,6 @@ public class RecordDeserializer {
   private static final Map<String, String> SERDE_CONFIGS = ConfigUtil
       .asMap("ide-sidecar.serde-configs");
   private static final ObjectMapper OBJECT_MAPPER = ObjectMapperFactory.getObjectMapper();
-  private static final Duration CACHE_FAILED_SCHEMA_ID_FETCH_DURATION = Duration.ofSeconds(30);
 
   private final SchemaErrors schemaErrors;
   private final Duration schemaFetchTimeout;
@@ -540,7 +539,8 @@ public class RecordDeserializer {
       KafkaRestProxyContext
           <SimpleConsumeMultiPartitionRequest, SimpleConsumeMultiPartitionResponse> context
   ) {
-    var retryTime = Instant.now().plus(CACHE_FAILED_SCHEMA_ID_FETCH_DURATION);
+    var retryAfter = schemaErrors.errorTtl();
+    var retryTime = Instant.now().plus(retryAfter);
     var timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
         .withZone(ZoneId.systemDefault());
     // a timeout carries no message of its own, and other failures need no reason; the viewer
@@ -555,11 +555,11 @@ public class RecordDeserializer {
     Log.logf(
         alreadyLogged ? Logger.Level.DEBUG : Logger.Level.ERROR,
         e,
-        "Schema fetch for ID=%s GUID=%s failed: %s. Will try again in %d seconds at %s.",
+        "Schema fetch for ID=%s GUID=%s failed: %s. Will try again in %s at %s.",
         schemaId.orElse(null),
         schemaGuid.orElse(null),
         detail,
-        CACHE_FAILED_SCHEMA_ID_FETCH_DURATION.getSeconds(),
+        TimeUtil.humanReadableDuration(retryAfter),
         timeFormatter.format(retryTime)
     );
     var error = new SchemaErrors.Error(
