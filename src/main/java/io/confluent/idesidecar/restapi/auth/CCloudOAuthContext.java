@@ -9,10 +9,12 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.confluent.idesidecar.restapi.exceptions.CCloudAuthenticationFailedException;
+import io.confluent.idesidecar.restapi.exceptions.TransientServerErrorException;
 import io.confluent.idesidecar.restapi.models.ConnectionStatus;
 import io.confluent.idesidecar.restapi.util.CCloud;
 import io.confluent.idesidecar.restapi.util.CCloudHttpSender;
 import io.confluent.idesidecar.restapi.util.ObjectMapperFactory;
+import io.confluent.idesidecar.restapi.util.RateLimitState;
 import io.confluent.idesidecar.restapi.util.UriUtil;
 import io.confluent.idesidecar.restapi.util.WebClientFactory;
 import io.quarkus.arc.Arc;
@@ -147,6 +149,19 @@ public class CCloudOAuthContext implements AuthContext {
           // Calling threads beware!
           .send())
           .map(result -> {
+            var status = result.statusCode();
+            if (status == 502 || status == 503 || status == 504) {
+              // says nothing about the session, so the caller can keep its last status
+              throw new TransientServerErrorException(
+                  uri,
+                  result.statusCode(),
+                  RateLimitState.parseRetryAfterHeader(result),
+                  new CCloudAuthenticationFailedException((
+                      "Confluent Cloud answered HTTP %d when verifying the authentication status "
+                          + "of this connection."
+                  ).formatted(result.statusCode()))
+              );
+            }
             try {
               var response = OBJECT_MAPPER.readValue(result.bodyAsString(), CheckJwtResponse.class);
               if (response.error() == null) {
@@ -207,9 +222,14 @@ public class CCloudOAuthContext implements AuthContext {
           .onFailure(failure -> {
             // the new session's own checks set its errors
             if (!(failure instanceof SessionCheckSupersededException)) {
+              // a 5xx carries its readable reason as its cause
+              var reason = failure instanceof TransientServerErrorException serverError
+                  && serverError.getCause() != null
+                  ? serverError.getCause().getMessage()
+                  : failure.getMessage();
               tokens.updateAndGet(oldTokens ->
                   oldTokens.withErrors(
-                      oldTokens.errors.withAuthStatusCheck(failure.getMessage())));
+                      oldTokens.errors.withAuthStatusCheck(reason)));
             }
           });
     } finally {
