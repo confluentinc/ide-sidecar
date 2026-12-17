@@ -252,13 +252,11 @@ class CCloudApiRateLimiterTest {
 
   @Test
   void recordRateLimitedResponseShouldHonorRetryAfterOfZero() {
-    // arrange
     var limiter = new CCloudApiRateLimiter(true, 4);
 
-    // act
     limiter.recordRateLimitedResponse(URL_A, mockResponse(429, "Retry-After", "0"));
 
-    // assert: no forced 1s pause
+    // no forced 1s pause
     assertEquals(0.0, limiter.getLatestState(URL_A).resetSeconds());
   }
 
@@ -353,7 +351,7 @@ class CCloudApiRateLimiterTest {
 
   @Test
   void aWaiterThatGivesUpShouldHandBackItsSlot() {
-    // arrange: a 429 pauses the endpoint for 1s, and one waiter gives up during the pause
+    // a 429 pauses the endpoint for 1s, and one waiter gives up during the pause
     var limiter = new CCloudApiRateLimiter(true, 1000);
     limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(2));
     limiter.recordRateLimitedResponse(URL_A, mockResponse(429, "Retry-After", "1"));
@@ -362,17 +360,15 @@ class CCloudApiRateLimiterTest {
     limiter.notifyRequestCompleted(URL_A);
     var start = Instant.now();
 
-    // act
     limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(5));
 
-    // assert: about 1s, not 2s behind the slot the first waiter gave up
+    // about 1s, not 2s behind the slot the first waiter gave up
     var elapsed = Duration.between(start, Instant.now());
     assertTrue(elapsed.toMillis() < 1_500, "waited " + elapsed);
   }
 
   @Test
   void waitersBehindA429ShouldAllGoWhenThePauseEnds() {
-    // arrange: a 429 pauses the endpoint for 1s, with three requests waiting behind it
     var limiter = new CCloudApiRateLimiter(true, 1000);
     limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(2));
     limiter.recordRateLimitedResponse(URL_A, mockResponse(429, "Retry-After", "1"));
@@ -380,10 +376,9 @@ class CCloudApiRateLimiterTest {
     var start = Instant.now();
     var waiters = List.of(limiter.acquire(URL_A), limiter.acquire(URL_A), limiter.acquire(URL_A));
 
-    // act
     Uni.join().all(waiters).andFailFast().await().atMost(Duration.ofSeconds(10));
 
-    // assert: all go at about 1s, not at 1s, 2s and 3s
+    // all go at about 1s, not at 1s, 2s and 3s
     var elapsed = Duration.between(start, Instant.now());
     assertTrue(elapsed.toMillis() < 1_500, "waited " + elapsed);
   }
@@ -478,12 +473,10 @@ class CCloudApiRateLimiterTest {
 
   @Test
   void permitShouldBalanceInflightAcrossRetries() {
-    // arrange: an attempt that fails twice, then succeeds
     var limiter = new CCloudApiRateLimiter(true, 1000);
     var attempts = new AtomicInteger();
     var inflightDuringAttempts = new CopyOnWriteArrayList<Integer>();
 
-    // act
     var result = limiter
         .withPermit(URL_A, () -> {
           inflightDuringAttempts.add(limiter.inflight(URL_A));
@@ -494,7 +487,7 @@ class CCloudApiRateLimiterTest {
         .onFailure().retry().atMost(3)
         .await().atMost(Duration.ofSeconds(5));
 
-    // assert: each retry acquired and released its own permit
+    // each retry acquired and released its own permit
     assertEquals("ok", result);
     assertEquals(3, attempts.get());
     assertEquals(List.of(1, 1, 1), inflightDuringAttempts);
@@ -520,7 +513,7 @@ class CCloudApiRateLimiterTest {
 
   @Test
   void cancelledWaitersShouldFreeTheirSlotsInWhateverOrderTheyCancel() {
-    // arrange: one permit every 500ms, the current slot taken, then three waiters behind it
+    // one permit every 500ms, the current slot taken, then three waiters behind it
     var limiter = new CCloudApiRateLimiter(true, 2);
     limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(1));
     var waiters = IntStream.range(0, 3)
@@ -528,19 +521,18 @@ class CCloudApiRateLimiterTest {
         }))
         .toList();
 
-    // act: they give up in the order they queued, as budgets running out do
+    // they give up in the order they queued, as budgets running out do
     waiters.forEach(Cancellable::cancel);
     var started = System.nanoTime();
     limiter.acquire(URL_A).await().atMost(Duration.ofSeconds(5));
 
-    // assert: the next request gets the slot after the taken one, not one past the cancelled
+    // the next request gets the slot after the taken one, not one past the cancelled
     var waitedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
     assertTrue(waitedMs < 1_000, "waited " + waitedMs + "ms");
   }
 
   @Test
   void permitShouldBeReleasedWhenTheCallerCancels() {
-    // arrange: an attempt that never completes
     var limiter = new CCloudApiRateLimiter(true, 1000);
     var subscribed = new CountDownLatch(1);
     var never = limiter.withPermit(
@@ -548,13 +540,12 @@ class CCloudApiRateLimiterTest {
         () -> Uni.createFrom().emitter(emitter -> subscribed.countDown())
     );
 
-    // act: a caller with a short deadline gives up, which cancels the request
+    // a caller with a short deadline gives up, which cancels the request
     assertThrows(
         TimeoutException.class,
         () -> never.await().atMost(Duration.ofMillis(200))
     );
 
-    // assert
     assertEquals(0, subscribed.getCount());
     assertEquals(0, limiter.inflight(URL_A));
   }
