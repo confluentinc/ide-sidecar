@@ -202,7 +202,6 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldRetryOn503AndSucceed() {
-    // arrange: one 503, then success
     wireMock.register(
         WireMock
             .get(uriUtil.getPath(envListUri))
@@ -241,7 +240,7 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldRetryABodyless503AndSucceed() {
-    // arrange: one 503 with no body, as a gateway sends, then success
+    // one 503 with no body, as a gateway sends, then success
     stubOne503ThenSuccess(WireMock.aResponse().withStatus(503));
 
     queryGraphQLRaw(ENVIRONMENTS_QUERY)
@@ -252,7 +251,7 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldRetryA503WithAnErrorBodyOfAnotherShapeAndSucceed() {
-    // arrange: one 503 whose message is an object rather than a string, then success
+    // one 503 whose message is an object rather than a string, then success
     stubOne503ThenSuccess(
         WireMock.aResponse()
             .withStatus(503)
@@ -290,7 +289,6 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldFailWithTheLast503AfterRetriesRunOut() {
-    // arrange: always 503
     wireMock.register(
         WireMock
             .get(uriUtil.getPath(envListUri))
@@ -310,7 +308,6 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldNotRetryOn404() {
-    // arrange
     wireMock.register(
         WireMock
             .get(uriUtil.getPath(envListUri))
@@ -321,10 +318,8 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
     );
     wireMock.resetRequests();
 
-    // act
     var response = queryGraphQLRaw(ENVIRONMENTS_QUERY);
 
-    // assert
     response.body("errors", notNullValue());
     wireMock.verifyThat(1, envListRequests());
   }
