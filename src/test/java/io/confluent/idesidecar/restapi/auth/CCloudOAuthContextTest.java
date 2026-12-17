@@ -1322,17 +1322,16 @@ class CCloudOAuthContextTest {
 
   @Test
   void signInShouldScheduleTheRefreshFromTheShorterTokenLifetime() throws Throwable {
-    // arrange: a 300s control-plane token and a 900s data-plane token
+    // a 300s control-plane token and a 900s data-plane token
     serveSignInTokens(jwt("{\"iat\":1000,\"exp\":1300}"), jwt("{\"iat\":1000,\"exp\":1900}"));
     var authContext = Mockito.spy(new CCloudOAuthContext());
     var signedInAt = Instant.now();
     Mockito.doReturn(signedInAt).when(authContext).now();
 
-    // act
     authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
         .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
-    // assert: due between 70% and 90% of 300s, so between 210s and 270s after sign-in
+    // due between 70% and 90% of 300s, so between 210s and 270s after sign-in
     Mockito.doReturn(signedInAt.plusSeconds(209)).when(authContext).now();
     assertFalse(authContext.shouldAttemptTokenRefresh());
     Mockito.doReturn(signedInAt.plusSeconds(271)).when(authContext).now();
