@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import io.confluent.idesidecar.restapi.testutil.NoAccessFilterProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -39,5 +40,7 @@ class RefreshFailuresLowBackoffCapTest {
 
     assertEquals(2, failures.attempts());
     assertEquals(first, failures.firstFailedAt());
+    // at the default 60s cap this would pass either way, so check the profile took effect
+    assertEquals(Duration.ofSeconds(5), CCloudOAuthConfig.TOKEN_REFRESH_MAX_BACKOFF);
   }
 }
