@@ -608,40 +608,35 @@ public class CCloudConnectionTest {
 
   @Test
   void shouldUseTheLastHealthyCheckUntilTheIntervalEnds() throws Exception {
-    // arrange
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var start = Instant.now();
     doReturn(start).when(connectionState).now();
     awaitStatus(connectionState.refreshStatus());
     doReturn(start.plus(HEALTHY_INTERVAL).minusMillis(1)).when(connectionState).now();
 
-    // act
     awaitStatus(connectionState.refreshStatus());
 
-    // assert: the jitter only ever lengthens the interval
+    // the jitter only ever lengthens the interval
     verify(connectionState.getOauthContext(), times(1)).checkAuthenticationStatus(any());
   }
 
   @Test
   void shouldCheckJwtAgainOnceTheHealthyIntervalHasPassed() throws Exception {
-    // arrange
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var start = Instant.now();
     doReturn(start).when(connectionState).now();
     awaitStatus(connectionState.refreshStatus());
     doReturn(start.plus(WELL_PAST_THE_INTERVAL)).when(connectionState).now();
 
-    // act
     awaitStatus(connectionState.refreshStatus());
 
-    // assert
     verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
   }
 
   @Test
   void shouldCountTheHealthyIntervalFromWhenTheCheckWasSent() throws Exception {
-    // arrange: a check sent at the start that answers 20s later (the request timeout), so an
-    // interval counted from the answer would still be running at the longest interval
+    // a check sent at the start that answers 20s later (the request timeout), so an interval
+    // counted from the answer would still be running at the longest interval
     var slowCheck = Promise.<Boolean>promise();
     var connectionState = signedInConnectionState(slowCheck.future());
     var start = Instant.now();
@@ -655,16 +650,13 @@ public class CCloudConnectionTest {
     ));
     doReturn(start.plus(longestInterval)).when(connectionState).now();
 
-    // act
     awaitStatus(connectionState.refreshStatus());
 
-    // assert
     verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
   }
 
   @Test
   void shouldKeepTheStatusButCheckAgainAfterACheckJwtTimesOut() throws Exception {
-    // arrange
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var start = Instant.now();
     doReturn(start).when(connectionState).now();
@@ -675,19 +667,17 @@ public class CCloudConnectionTest {
     );
     doReturn(start.plus(WELL_PAST_THE_INTERVAL)).when(connectionState).now();
 
-    // act
     var afterTimeout = awaitStatus(connectionState.refreshStatus());
     awaitStatus(connectionState.refreshStatus());
 
-    // assert: a timeout isn't cached as healthy, so the next refresh checks again (healthy,
-    // timed out, then checked again)
+    // a timeout isn't cached as healthy, so the next refresh checks again (healthy, timed out,
+    // then checked again)
     assertEquals(healthy, afterTimeout);
     verify(connectionState.getOauthContext(), times(3)).checkAuthenticationStatus(any());
   }
 
   @Test
   void shouldCheckJwtAgainOnceTheControlPlaneTokenExpires() throws Exception {
-    // arrange: a healthy check for a token that expires before the healthy interval ends
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var start = Instant.now();
     var expiresAt = start.plus(HEALTHY_INTERVAL.dividedBy(2));
@@ -697,16 +687,14 @@ public class CCloudConnectionTest {
     awaitStatus(connectionState.refreshStatus());
     doReturn(expiresAt).when(connectionState).now();
 
-    // act
     awaitStatus(connectionState.refreshStatus());
 
-    // assert: the cached result is still inside its interval, but the token has expired
+    // the cached result is still inside its interval, but the token has expired
     verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
   }
 
   @Test
   void shouldKeepCheckingAfterAHealthyConnectionExpires() throws Exception {
-    // arrange: healthy, then the interval passes and the session is gone
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var start = Instant.now();
     doReturn(start).when(connectionState).now();
@@ -716,11 +704,10 @@ public class CCloudConnectionTest {
     when(connectionState.getOauthContext().checkAuthenticationStatus(any()))
         .thenReturn(Future.succeededFuture(false));
 
-    // act
     var expired = awaitStatus(connectionState.refreshStatus());
     awaitStatus(connectionState.refreshStatus());
 
-    // assert: healthy, then expired on both later refreshes
+    // healthy, then expired on both later refreshes
     assertEquals(ConnectedState.EXPIRED, expired.ccloud().state());
     verify(connectionState.getOauthContext(), times(3)).checkAuthenticationStatus(any());
   }
@@ -738,8 +725,8 @@ public class CCloudConnectionTest {
   @Test
   void refreshStatusShouldKeepLastStatusIfTheCheckRejectsATokenReplacedWhileItRan()
       throws Exception {
-    // arrange: healthy, then a check for a refreshed token that's still running when the token
-    // changes again
+    // healthy, then a check for a refreshed token that's still running when the token changes
+    // again
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var authContext = connectionState.getOauthContext();
     var healthy = awaitStatus(connectionState.refreshStatus());
@@ -752,33 +739,28 @@ public class CCloudConnectionTest {
     verify(authContext, timeout(1_000)).checkAuthenticationStatus(refreshedOnce);
     when(authContext.getControlPlaneToken()).thenReturn(new Token("refreshed-twice", expiresAt));
 
-    // act
     check.complete(false);
 
-    // assert
     assertEquals(ConnectedState.SUCCESS, healthy.ccloud().state());
     assertEquals(ConnectedState.SUCCESS, awaitStatus(pending).ccloud().state());
   }
 
   @Test
   void shouldTreatACheckJwtThatThrowsAsExpired() throws Exception {
-    // arrange
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     when(connectionState.getOauthContext().checkAuthenticationStatus(any()))
         .thenThrow(new IllegalStateException("boom"));
 
-    // act
     var status = awaitStatus(connectionState.refreshStatus());
 
-    // assert: and the next refresh can still check
     assertEquals(ConnectedState.EXPIRED, status.ccloud().state());
+    // the next refresh can still check
     awaitStatus(connectionState.refreshStatus());
     verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
   }
 
   @Test
   void shouldNotJoinACheckJwtForAnOlderToken() throws Exception {
-    // arrange: a check for the first token that never finishes
     Promise<Boolean> hung = Promise.promise();
     var connectionState = signedInConnectionState(hung.future());
     connectionState.refreshStatus();
@@ -787,16 +769,13 @@ public class CCloudConnectionTest {
     when(connectionState.getOauthContext().checkAuthenticationStatus(any()))
         .thenReturn(Future.succeededFuture(true));
 
-    // act
     var status = awaitStatus(connectionState.refreshStatus());
 
-    // assert
     assertEquals(ConnectedState.SUCCESS, status.ccloud().state());
   }
 
   @Test
   void shouldNotLetAnOlderTokensCheckReplaceANewerHealthyResult() throws Exception {
-    // arrange: a slow check for the first token, then a healthy one for a newer token
     Promise<Boolean> slow = Promise.promise();
     var connectionState = signedInConnectionState(slow.future());
     connectionState.refreshStatus();
@@ -806,11 +785,10 @@ public class CCloudConnectionTest {
         .thenReturn(Future.succeededFuture(true));
     awaitStatus(connectionState.refreshStatus());
 
-    // act: the older token's check fails late, then the next refresh comes
     slow.fail(new IllegalStateException("older token rejected"));
     awaitStatus(connectionState.refreshStatus());
 
-    // assert: the newer token's healthy result is still reused
+    // the newer token's healthy result is still reused
     verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
   }
 
@@ -852,7 +830,6 @@ public class CCloudConnectionTest {
 
   @Test
   void shouldKeepTheStatusForEveryRefreshThatJoinedACheckThatTimedOut() throws Exception {
-    // arrange: a healthy connection whose next check can't connect in time
     var connectionState = signedInConnectionState(Future.succeededFuture(true));
     var start = Instant.now();
     doReturn(start).when(connectionState).now();
@@ -862,12 +839,10 @@ public class CCloudConnectionTest {
         .thenReturn(stillConnecting.future());
     doReturn(start.plus(WELL_PAST_THE_INTERVAL)).when(connectionState).now();
 
-    // act
     var first = connectionState.refreshStatus();
     var second = connectionState.refreshStatus();
     stillConnecting.fail(new ConnectTimeoutException("connection timed out after 10000 ms"));
 
-    // assert
     assertEquals(healthy, awaitStatus(first));
     assertEquals(healthy, awaitStatus(second));
     verify(connectionState.getOauthContext(), times(2)).checkAuthenticationStatus(any());
