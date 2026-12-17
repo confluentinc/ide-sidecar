@@ -151,13 +151,12 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
             )
     );
 
-    // act
     var response = queryGraphQLRaw(ENVIRONMENTS_QUERY);
 
-    // assert: the query succeeds, and the one page's headers pace the environments endpoint
     response
         .body("data.ccloudConnectionById.environments", notNullValue())
         .body("data.ccloudConnectionById.environments", hasSize(2));
+    // the one page's headers pace the environments endpoint
     var state = rateLimiter.getLatestState(envListUri);
     assertNotNull(state, "no rate-limit state for " + envListUri);
     assertEquals(45, state.remaining());
@@ -258,7 +257,7 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldSurfaceASpentBudgetInGraphQLErrors() {
-    // arrange: the environments fetch stalls past the test profile's 10s retry budget
+    // the environments fetch stalls past the test profile's 10s retry budget
     wireMock.register(
         WireMock
             .get(uriUtil.getPath(envListUri))
@@ -266,7 +265,6 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
             .willReturn(WireMock.aResponse().withStatus(200).withFixedDelay(12_000))
     );
 
-    // act and assert
     queryGraphQLRaw(ENVIRONMENTS_QUERY)
         .body("errors", notNullValue())
         .body("errors[0].message", containsString("Ran out of the "))
@@ -275,7 +273,6 @@ public class CCloudRateLimitRetryTest extends ConfluentQueryResourceTestBase {
 
   @Test
   void shouldWaitRetryAfterBeforeRetrying() {
-    // arrange: one 429 asking for 2s, then success
     wireMock.register(
         WireMock
             .get(uriUtil.getPath(envListUri))
