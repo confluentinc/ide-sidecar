@@ -510,10 +510,11 @@ public class CCloudOAuthContext implements AuthContext {
 
     /**
      * How late a refresh can start, or how long one can take, before it begins a new run: well
-     * beyond any backoff, the wait for another refresh to finish, or a refresh's own timeouts.
+     * beyond the wait for another refresh to finish, or a refresh's own timeouts. Fixed rather
+     * than scaled by the backoff cap, which a refresh's length doesn't depend on, so a lower cap
+     * can't make slow failures look like sleeps and keep them from ever giving up.
      */
-    static final Duration NEW_RUN_OF_REFRESH_FAILURES_AFTER =
-        CCloudOAuthConfig.TOKEN_REFRESH_MAX_BACKOFF.multipliedBy(5);
+    static final Duration NEW_RUN_OF_REFRESH_FAILURES_AFTER = Duration.ofMinutes(5);
 
     /**
      * The failures after one more, from a refresh that started at {@code startedAt} and failed at
