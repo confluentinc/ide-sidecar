@@ -376,12 +376,17 @@ public class CCloudOAuthContext implements AuthContext {
       // added after the deadline fired
       chain = withDeadline(bare, Duration.ofNanos(deadlineNanos - System.nanoTime()))
           .andThen(result -> {
-            if (result.succeeded()) {
-              // Reset any existing error related to token refresh flow
-              onSuccess.handle(result.result());
-            } else if (onFailure != null) {
-              // Persist error related to token refresh flow
-              onFailure.handle(result.cause());
+            try {
+              if (result.succeeded()) {
+                // Reset any existing error related to token refresh flow
+                onSuccess.handle(result.result());
+              } else if (onFailure != null) {
+                // Persist error related to token refresh flow
+                onFailure.handle(result.cause());
+              }
+            } catch (RuntimeException e) {
+              // andThen would make this the caller's outcome, so log it and keep the refresh's own
+              Log.errorf(e, "Couldn't record the outcome of a CCloud token refresh");
             }
           });
     } catch (RuntimeException e) {

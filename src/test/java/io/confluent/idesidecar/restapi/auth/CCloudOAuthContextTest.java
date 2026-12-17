@@ -1438,6 +1438,8 @@ class CCloudOAuthContextTest {
   @Test
   void aLateSuccessShouldWaitForTheDeadlinesFailureToBeCounted() throws Throwable {
     var authContext = signedInWithShortRefreshDeadline();
+    // long enough that the refreshing thread has added its stages before the deadline fires
+    Mockito.doReturn(Duration.ofSeconds(1)).when(authContext).refreshDeadline();
     var exchanges = Mockito.spy(Promise.<AuthContext>promise());
     var exchangesEnd = exchanges.future();
     Mockito.doReturn(exchangesEnd).when(authContext).bareRefresh(Mockito.any());
@@ -1448,7 +1450,7 @@ class CCloudOAuthContextTest {
     Mockito.doAnswer(invocation -> {
       if (Context.isOnEventLoopThread() && paused.compareAndSet(false, true)) {
         accountingStarted.countDown();
-        finishAccounting.await(5, TimeUnit.SECONDS);
+        assertTrue(finishAccounting.await(5, TimeUnit.SECONDS), "accounting never resumed");
       }
       return invocation.callRealMethod();
     }).when(authContext).now();
@@ -1457,7 +1459,7 @@ class CCloudOAuthContextTest {
     var listeners = new AtomicInteger();
     Mockito.doAnswer(invocation -> {
       if (listeners.incrementAndGet() == 2) {
-        accountingStarted.await(5, TimeUnit.SECONDS);
+        assertTrue(accountingStarted.await(5, TimeUnit.SECONDS), "the deadline never fired");
       }
       return invocation.callRealMethod();
     }).when((FutureInternal<AuthContext>) exchangesEnd).addListener(Mockito.any());
@@ -1471,6 +1473,30 @@ class CCloudOAuthContextTest {
         .until(() -> !authContext.isRefreshInFlight());
     Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(1))
         .untilAsserted(() -> assertEquals(0, authContext.getFailedTokenRefreshAttempts()));
+  }
+
+  @Test
+  void aRefreshWhoseFailureCannotBeCountedShouldStillFailWithItsDeadline() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    Promise<AuthContext> exchanges = Promise.promise();
+    Mockito.doReturn(exchanges.future()).when(authContext).bareRefresh(Mockito.any());
+    var thrown = new AtomicBoolean();
+    // counting the deadline's failure, on the event loop, throws
+    Mockito.doAnswer(invocation -> {
+      if (Context.isOnEventLoopThread() && thrown.compareAndSet(false, true)) {
+        throw new IllegalStateException("couldn't count the failure");
+      }
+      return invocation.callRealMethod();
+    }).when(authContext).now();
+
+    var outcome = authContext.refresh(null)
+        .map(result -> (Object) result)
+        .recover(Future::succeededFuture)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    exchanges.fail(new IllegalStateException("never answered"));
+
+    assertTrue(thrown.get());
+    assertInstanceOf(TimeoutException.class, outcome);
   }
 
   @Test
