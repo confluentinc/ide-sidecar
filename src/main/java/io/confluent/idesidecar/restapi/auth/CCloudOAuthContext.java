@@ -369,13 +369,21 @@ public class CCloudOAuthContext implements AuthContext {
     writeLock.lock();
     try {
       bare = bareRefresh(organizationId);
+      var onSuccess = onSuccessfulTokenRefresh();
+      var onFailure = countFailures ? onFailedTokenRefresh(startedIn, startedAt) : null;
+      // a stage of its own, not listeners on the deadline's future, so the caller's future (and
+      // the late-success join below) completes only once these have run, even for a listener
+      // added after the deadline fired
       chain = withDeadline(bare, Duration.ofNanos(deadlineNanos - System.nanoTime()))
-          // Reset any existing error related to token refresh flow
-          .onSuccess(onSuccessfulTokenRefresh());
-      if (countFailures) {
-        // Persist error related to token refresh flow
-        chain = chain.onFailure(onFailedTokenRefresh(startedIn, startedAt));
-      }
+          .andThen(result -> {
+            if (result.succeeded()) {
+              // Reset any existing error related to token refresh flow
+              onSuccess.handle(result.result());
+            } else if (onFailure != null) {
+              // Persist error related to token refresh flow
+              onFailure.handle(result.cause());
+            }
+          });
     } catch (RuntimeException e) {
       // don't leave a refresh that never started marked as running
       release.run();
@@ -912,7 +920,11 @@ public class CCloudOAuthContext implements AuthContext {
     return result -> tokens.updateAndGet(Tokens::withSuccessfulTokenRefreshAttempt);
   }
 
-  private Future<AuthContext> bareRefresh(String organizationId) {
+  /**
+   * A refresh's token exchanges with no deadline or failure counting, as a method so tests can
+   * control when it ends.
+   */
+  Future<AuthContext> bareRefresh(String organizationId) {
     return createTokensFromRefreshToken()
         .compose(
             idTokenExchangeResponse ->

@@ -25,7 +25,10 @@ import io.confluent.idesidecar.restapi.util.CCloudApiRateLimiter;
 import io.confluent.idesidecar.restapi.util.CCloudTestUtil;
 import io.quarkiverse.wiremock.devservice.ConnectWireMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
+import io.vertx.core.impl.future.FutureInternal;
 import io.vertx.junit5.VertxTestContext;
 import jakarta.inject.Inject;
 import java.net.MalformedURLException;
@@ -36,8 +39,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.stream.IntStream;
@@ -1426,6 +1433,44 @@ class CCloudOAuthContextTest {
       assertEquals(rotated.refresh_token(), authContext.getRefreshToken().token());
       assertEquals(0, authContext.getFailedTokenRefreshAttempts());
     });
+  }
+
+  @Test
+  void aLateSuccessShouldWaitForTheDeadlinesFailureToBeCounted() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    var exchanges = Mockito.spy(Promise.<AuthContext>promise());
+    var exchangesEnd = exchanges.future();
+    Mockito.doReturn(exchangesEnd).when(authContext).bareRefresh(Mockito.any());
+    var accountingStarted = new CountDownLatch(1);
+    var finishAccounting = new CountDownLatch(1);
+    var paused = new AtomicBoolean();
+    // the deadline's failure accounting runs on the event loop, and pauses as it starts
+    Mockito.doAnswer(invocation -> {
+      if (Context.isOnEventLoopThread() && paused.compareAndSet(false, true)) {
+        accountingStarted.countDown();
+        finishAccounting.await(5, TimeUnit.SECONDS);
+      }
+      return invocation.callRealMethod();
+    }).when(authContext).now();
+    // a stall on the refreshing thread: the late-success join (the exchanges' second listener)
+    // isn't added until the deadline has fired and its accounting is under way
+    var listeners = new AtomicInteger();
+    Mockito.doAnswer(invocation -> {
+      if (listeners.incrementAndGet() == 2) {
+        accountingStarted.await(5, TimeUnit.SECONDS);
+      }
+      return invocation.callRealMethod();
+    }).when((FutureInternal<AuthContext>) exchangesEnd).addListener(Mockito.any());
+
+    CompletableFuture.supplyAsync(() -> authContext.refresh(null)).get(5, TimeUnit.SECONDS);
+    exchanges.complete(authContext);
+    finishAccounting.countDown();
+
+    // the success, applied once the failure is counted, clears it for good
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+    Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(1))
+        .untilAsserted(() -> assertEquals(0, authContext.getFailedTokenRefreshAttempts()));
   }
 
   @Test
