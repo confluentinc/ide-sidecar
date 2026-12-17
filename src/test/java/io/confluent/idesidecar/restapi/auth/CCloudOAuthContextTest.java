@@ -1,5 +1,6 @@
 package io.confluent.idesidecar.restapi.auth;
 
+import static io.confluent.idesidecar.restapi.util.ResourceIOUtil.loadResource;
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -10,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.confluent.idesidecar.restapi.auth.CCloudOAuthContext.ExchangeControlPlaneTokenRequest;
@@ -29,14 +31,17 @@ import jakarta.inject.Inject;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.stream.IntStream;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1256,6 +1261,408 @@ class CCloudOAuthContextTest {
     assertEquals("rotated-refresh-token", authContext.getRefreshToken().token());
   }
 
+  @Test
+  void tokenLifetimeShouldComeFromTheJwtsIssuedAtAndExpiry() {
+    var now = Instant.parse("2026-11-06T12:00:00Z");
+
+    // both claims are long past, so only exp - iat (not exp - now) can give 900s
+    var token = jwt("{\"iat\":1000,\"exp\":1900}");
+
+    var lifetime = CCloudOAuthContext.tokenLifetime(token, "test", now);
+
+    assertEquals(Duration.ofSeconds(900), lifetime);
+  }
+
+  @Test
+  void tokenLifetimeShouldUseExpiryAloneWhenThereIsNoIssuedAt() {
+    var now = Instant.parse("2026-11-06T12:00:00Z");
+    var exp = now.plusSeconds(300).getEpochSecond();
+
+    var token = jwt("{\"exp\":%d}".formatted(exp));
+
+    var lifetime = CCloudOAuthContext.tokenLifetime(token, "test", now);
+
+    assertEquals(Duration.ofSeconds(300), lifetime);
+  }
+
+  @Test
+  void tokenLifetimeShouldFallBackToTheConfiguredLifetimeWithoutAnExpiry() {
+    var now = Instant.parse("2026-11-06T12:00:00Z");
+    var fallback = CCloudOAuthConfig.CCLOUD_CONTROL_PLANE_TOKEN_LIFE_TIME_SEC;
+
+    assertEquals(fallback, CCloudOAuthContext.tokenLifetime(jwt("{\"sub\":\"u\"}"), "test", now));
+    assertEquals(fallback, CCloudOAuthContext.tokenLifetime("not-a-jwt", "test", now));
+    var expiredBeforeIssued = jwt("{\"iat\":2000,\"exp\":1000}");
+    assertEquals(fallback, CCloudOAuthContext.tokenLifetime(expiredBeforeIssued, "test", now));
+  }
+
+  @Test
+  void tokenLifetimeShouldFallBackWhenTheClaimsAreOutOfRange() {
+    var now = Instant.parse("2026-11-06T12:00:00Z");
+    var fallback = CCloudOAuthConfig.CCLOUD_CONTROL_PLANE_TOKEN_LIFE_TIME_SEC;
+    var expiryPastAnyInstant = jwt("{\"exp\":9223372036854775807}");
+    // iat is Long.MAX_VALUE and exp is Long.MIN_VALUE + 100, so exp - iat wraps around to 101s
+    var lifetimeThatOverflows = jwt("{\"iat\":9223372036854775807,\"exp\":-9223372036854775708}");
+
+    var withoutIssuedAt = CCloudOAuthContext.tokenLifetime(expiryPastAnyInstant, "test", now);
+    var withIssuedAt = CCloudOAuthContext.tokenLifetime(lifetimeThatOverflows, "test", now);
+
+    assertEquals(fallback, withoutIssuedAt);
+    assertEquals(fallback, withIssuedAt);
+  }
+
+  @Test
+  void refreshShouldBeDueBetween70And90PercentOfTheShortestLifetime() {
+    var now = Instant.parse("2026-11-06T12:00:00Z");
+    var lifetime = Duration.ofSeconds(300);
+
+    assertEquals(now.plusSeconds(210), CCloudOAuthContext.refreshDueAt(now, lifetime, 0.0));
+    assertEquals(now.plusSeconds(270), CCloudOAuthContext.refreshDueAt(now, lifetime, 1.0));
+  }
+
+  @Test
+  void signInShouldScheduleTheRefreshFromTheShorterTokenLifetime() throws Throwable {
+    // a 300s control-plane token and a 900s data-plane token
+    serveSignInTokens(jwt("{\"iat\":1000,\"exp\":1300}"), jwt("{\"iat\":1000,\"exp\":1900}"));
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    var signedInAt = Instant.now();
+    Mockito.doReturn(signedInAt).when(authContext).now();
+
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    // due between 70% and 90% of 300s, so between 210s and 270s after sign-in
+    Mockito.doReturn(signedInAt.plusSeconds(209)).when(authContext).now();
+    assertFalse(authContext.shouldAttemptTokenRefresh());
+    Mockito.doReturn(signedInAt.plusSeconds(271)).when(authContext).now();
+    assertTrue(authContext.shouldAttemptTokenRefresh());
+  }
+
+  @Test
+  void refreshShouldBeSingleFlight() throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    // past the refresh point, so only the running refresh can stop a scheduled one
+    Mockito.doReturn(authContext.expiresAt().orElseThrow().minusSeconds(1))
+        .when(authContext).now();
+    assertTrue(authContext.shouldAttemptTokenRefresh());
+    delayRefreshTokenExchanges(CCloudTestUtil.AccessToken.newToken());
+    wireMock.resetRequests();
+
+    var first = authContext.refresh(null);
+    var second = authContext.refresh(null);
+    var third = authContext.refreshIgnoreFailures(null);
+
+    assertTrue(authContext.isRefreshInFlight());
+    assertFalse(authContext.shouldAttemptTokenRefresh());
+    // only the number of token exchanges matters here, not whether the refresh succeeds
+    awaitCompletion(first);
+    awaitCompletion(second);
+    awaitCompletion(third);
+    assertFalse(authContext.isRefreshInFlight());
+    wireMock.verifyThat(
+        1,
+        WireMock.postRequestedFor(WireMock.urlEqualTo("/oauth/token"))
+            .withRequestBody(WireMock.containing("refresh_token="))
+    );
+  }
+
+  @Test
+  void refreshForAnotherOrganizationShouldWaitAndUseTheRotatedRefreshToken() throws Throwable {
+    var authContext = new CCloudOAuthContext();
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var rotated = CCloudTestUtil.AccessToken.newToken();
+    delayRefreshTokenExchanges(rotated);
+    wireMock.resetRequests();
+
+    var first = authContext.refresh(null);
+    var second = authContext.refreshIgnoreFailures("org-2");
+
+    awaitCompletion(first);
+    awaitCompletion(second);
+    var exchanges = wireMock.find(
+        WireMock.postRequestedFor(WireMock.urlEqualTo("/oauth/token"))
+            .withRequestBody(WireMock.containing("refresh_token="))
+    );
+    assertEquals(2, exchanges.size());
+    assertTrue(
+        exchanges.get(1).getBodyAsString().contains("refresh_token=" + rotated.refresh_token()),
+        exchanges.get(1).getBodyAsString()
+    );
+  }
+
+  @Test
+  void refreshThatOutlastsItsDeadlineShouldFailAndFreeTheSlot() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    delayRefreshTokenExchanges(CCloudTestUtil.AccessToken.newToken());
+    var started = System.nanoTime();
+
+    awaitFailure(authContext.refresh(null));
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    // the deadline is 200ms and the exchange answers after 1s, so the deadline ended it
+    assertTrue(elapsed.toMillis() < 900, "waited for the slow exchange: " + elapsed);
+    assertEquals(1, authContext.getFailedTokenRefreshAttempts());
+    // the exchange has its own timer, so it can end just after the caller's deadline
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+  }
+
+  @Test
+  void refreshThatSucceedsAfterItsDeadlineShouldKeepTheNewTokens() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    var rotated = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+        authContext.getRefreshToken().token()
+    );
+    // the control plane token arrives after the deadline
+    serveSignInTokens("control-plane-token", "data-plane-token", 1_000);
+
+    awaitFailure(authContext.refresh(null));
+
+    // the refresh finishes late, and keeps its tokens and clears the failure it was counted as
+    Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+      assertEquals(rotated.refresh_token(), authContext.getRefreshToken().token());
+      assertEquals(0, authContext.getFailedTokenRefreshAttempts());
+    });
+  }
+
+  @Test
+  void aRefreshPastItsDeadlineShouldHoldTheSlotUntilItEnds() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(authContext.getRefreshToken().token());
+    // the control plane token arrives after the deadline
+    serveSignInTokens("control-plane-token", "data-plane-token", 1_000);
+
+    awaitFailure(authContext.refresh(null));
+    awaitFailure(authContext.refresh(null));
+
+    // CCloud rotates refresh tokens, so a second refresh mustn't send the old one meanwhile
+    assertTrue(authContext.isRefreshInFlight());
+    wireMock.verifyThat(1, WireMock.postRequestedFor(WireMock.urlPathEqualTo("/oauth/token")));
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+  }
+
+  @Test
+  void aCallerJoiningARefreshThatAlreadyMissedItsDeadlineShouldGetAFreshRefresh()
+      throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var deadline = new AtomicReference<>(Duration.ofMillis(200));
+    Mockito.doAnswer(invocation -> deadline.get()).when(authContext).refreshDeadline();
+    var rotated = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+        authContext.getRefreshToken().token()
+    );
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(rotated.refresh_token());
+    // the control plane token arrives after the first refresh's 200ms deadline
+    serveSignInTokens("control-plane-token", "data-plane-token", 600);
+    awaitFailure(authContext.refresh(null));
+    deadline.set(Duration.ofSeconds(5));
+
+    // the first refresh is still running, but has already failed for its own caller
+    var joined = authContext.refreshIgnoreFailures(null);
+
+    joined.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+  }
+
+  @Test
+  void aRefreshForAnotherOrganizationShouldStopWaitingAtItsOwnDeadline() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(authContext.getRefreshToken().token());
+    // the running refresh holds the slot for about 1s
+    serveSignInTokens("control-plane-token", "data-plane-token", 1_000);
+    var first = authContext.refresh(null);
+    var started = System.nanoTime();
+
+    awaitFailure(authContext.refreshIgnoreFailures("org-2"));
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 800, "waited for the other refresh: " + elapsed);
+    awaitCompletion(first);
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+    // it gave up before the slot was free, so it never sent its own exchange
+    Thread.sleep(500);
+    wireMock.verifyThat(
+        1,
+        WireMock.postRequestedFor(WireMock.urlEqualTo("/oauth/token"))
+            .withRequestBody(WireMock.containing("refresh_token="))
+    );
+  }
+
+  @Test
+  void aRefreshForAnotherOrganizationShouldNotStartWithTooLittleOfItsDeadlineLeft()
+      throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    Mockito.doReturn(Duration.ofSeconds(1)).when(authContext).refreshDeadline();
+    wireMock.resetRequests();
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(authContext.getRefreshToken().token());
+    // the running refresh frees the slot about 900ms in, near the end of the other one's 1s
+    serveSignInTokens("control-plane-token", "data-plane-token", 900);
+    var first = authContext.refresh(null);
+    Thread.sleep(50);
+
+    awaitFailure(authContext.refreshIgnoreFailures("org-2"));
+
+    awaitCompletion(first);
+    Awaitility.await().atMost(Duration.ofSeconds(5))
+        .until(() -> !authContext.isRefreshInFlight());
+    // a refresh started then would outlive its caller and could still store tokens for org-2
+    Thread.sleep(500);
+    wireMock.verifyThat(
+        1,
+        WireMock.postRequestedFor(WireMock.urlEqualTo("/oauth/token"))
+            .withRequestBody(WireMock.containing("refresh_token="))
+    );
+  }
+
+  @Test
+  void aCallerJoiningAnotherCallersRefreshShouldStopWaitingAtItsOwnDeadline() throws Throwable {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    var deadline = new AtomicReference<>(Duration.ofSeconds(5));
+    Mockito.doAnswer(invocation -> deadline.get()).when(authContext).refreshDeadline();
+    var rotated = ccloudTestUtil.expectRefreshTokenExchangeRequest(
+        authContext.getRefreshToken().token()
+    );
+    ccloudTestUtil.expectRefreshTokenExchangeRequest(rotated.refresh_token());
+    serveSignInTokens("control-plane-token", "data-plane-token");
+    // the first refresh frees the slot about 300ms in, and org-2's runs well past the joining
+    // caller's 1s deadline
+    serveSessionsWithDelays(300, 2_000);
+    var first = authContext.refresh(null);
+    // waits for the first refresh, then starts org-2's with its own 5s deadline
+    var starter = authContext.refreshIgnoreFailures("org-2");
+    deadline.set(Duration.ofSeconds(1));
+    var started = System.nanoTime();
+
+    // waits too, then finds org-2's refresh running and joins it
+    var joined = authContext.refreshIgnoreFailures("org-2");
+    awaitCompletion(joined);
+
+    var elapsed = Duration.ofNanos(System.nanoTime() - started);
+    assertTrue(elapsed.toMillis() < 1_500, "waited past its 1s deadline: " + elapsed);
+    assertInstanceOf(TimeoutException.class, joined.cause());
+    awaitCompletion(first);
+    awaitCompletion(starter);
+  }
+
+  @Test
+  void refreshThatFailsAfterItsDeadlineShouldCountOnce() throws Throwable {
+    var authContext = signedInWithShortRefreshDeadline();
+    wireMock.register(
+        WireMock.post("/oauth/token")
+            .withRequestBody(WireMock.containing("refresh_token="))
+            .atPriority(1)
+            .willReturn(WireMock.aResponse().withStatus(503).withFixedDelay(500).withBody("{}"))
+    );
+
+    awaitFailure(authContext.refresh(null));
+    // the 503 lands 500ms in, after the 200ms deadline; wait past it so a second count would show
+    Thread.sleep(1_000);
+
+    assertEquals(1, authContext.getFailedTokenRefreshAttempts());
+  }
+
+  @Test
+  void refreshThatFailsAtOnceShouldNotLeaveARefreshInFlight() throws Throwable {
+    var authContext = new CCloudOAuthContext();
+
+    awaitFailure(authContext.refresh(null));
+    awaitFailure(authContext.refresh(null));
+
+    assertFalse(authContext.isRefreshInFlight());
+  }
+
+  /**
+   * A signed-in context whose refreshes count as failed after 200ms.
+   */
+  private CCloudOAuthContext signedInWithShortRefreshDeadline() throws Exception {
+    var authContext = Mockito.spy(new CCloudOAuthContext());
+    authContext.createTokensFromAuthorizationCode(FAKE_AUTHORIZATION_CODE, null)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    Mockito.doReturn(Duration.ofMillis(200)).when(authContext).refreshDeadline();
+    wireMock.resetRequests();
+    return authContext;
+  }
+
+  private void delayRefreshTokenExchanges(CCloudTestUtil.AccessToken response) {
+    wireMock.register(
+        WireMock.post("/oauth/token")
+            .withRequestBody(WireMock.containing("refresh_token="))
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                // well past signedInWithShortRefreshDeadline's 200ms
+                .withFixedDelay(1_000)
+                .withBody(new ObjectMapper().valueToTree(response).toString()))
+    );
+  }
+
+  private void serveSignInTokens(String controlPlaneJwt, String dataPlaneJwt) {
+    serveSignInTokens(controlPlaneJwt, dataPlaneJwt, 0);
+  }
+
+  private void serveSignInTokens(String controlPlaneJwt, String dataPlaneJwt, int delayMs) {
+    var session = loadResource("ccloud-oauth-mock-responses/control-plane-token.json")
+        .replace("\"token\": \"foo\"", "\"token\": \"%s\"".formatted(controlPlaneJwt));
+    wireMock.register(
+        WireMock.post("/api/sessions")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                .withFixedDelay(delayMs)
+                .withHeader("Set-Cookie", "auth_token=" + controlPlaneJwt)
+                .withBody(session))
+    );
+    wireMock.register(
+        WireMock.post("/api/access_tokens")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                .withBody("{\"error\":null,\"regional_token\":\"r\",\"token\":\"%s\"}"
+                    .formatted(dataPlaneJwt)))
+    );
+  }
+
+  /**
+   * Answer the first control-plane token request after {@code firstDelayMs}, and later ones
+   * after {@code laterDelayMs}.
+   */
+  private void serveSessionsWithDelays(int firstDelayMs, int laterDelayMs) {
+    var session = loadResource("ccloud-oauth-mock-responses/control-plane-token.json")
+        .replace("\"token\": \"foo\"", "\"token\": \"control-plane-token\"");
+    wireMock.register(
+        WireMock.post("/api/sessions")
+            .inScenario("sessions")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willSetStateTo("later")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                .withFixedDelay(firstDelayMs)
+                .withHeader("Set-Cookie", "auth_token=control-plane-token")
+                .withBody(session))
+    );
+    wireMock.register(
+        WireMock.post("/api/sessions")
+            .inScenario("sessions")
+            .whenScenarioStateIs("later")
+            .atPriority(1)
+            .willReturn(WireMock.aResponse()
+                .withStatus(201)
+                .withFixedDelay(laterDelayMs)
+                .withHeader("Set-Cookie", "auth_token=control-plane-token")
+                .withBody(session))
+    );
+  }
+
   private void failTokenExchanges() {
     wireMock.register(
         WireMock.post("/oauth/token")
@@ -1288,12 +1695,27 @@ class CCloudOAuthContextTest {
     awaitFailure(refresh);
   }
 
+  private static void awaitCompletion(Future<?> future) throws Exception {
+    future
+        .map(result -> (Object) result)
+        .recover(Future::succeededFuture)
+        .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+  }
+
   private static void awaitFailure(Future<?> future) throws Exception {
     var outcome = future
         .map(result -> (Object) result)
         .recover(Future::succeededFuture)
         .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     assertTrue(outcome instanceof Throwable, "expected a failure, got " + outcome);
+  }
+
+  private static String jwt(String claims) {
+    var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+    return "%s.%s.signature".formatted(
+        encoder.encodeToString("{\"alg\":\"none\"}".getBytes(StandardCharsets.UTF_8)),
+        encoder.encodeToString(claims.getBytes(StandardCharsets.UTF_8))
+    );
   }
 
   private static CCloudOAuthContext.RefreshFailures failures(int attempts, Instant firstFailedAt) {
