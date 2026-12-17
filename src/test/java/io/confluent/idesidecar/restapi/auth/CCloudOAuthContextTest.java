@@ -1478,6 +1478,8 @@ class CCloudOAuthContextTest {
   @Test
   void aRefreshWhoseFailureCannotBeCountedShouldStillFailWithItsDeadline() throws Throwable {
     var authContext = signedInWithShortRefreshDeadline();
+    // long enough that the refreshing thread has added its stages before the deadline fires
+    Mockito.doReturn(Duration.ofSeconds(1)).when(authContext).refreshDeadline();
     Promise<AuthContext> exchanges = Promise.promise();
     Mockito.doReturn(exchanges.future()).when(authContext).bareRefresh(Mockito.any());
     var thrown = new AtomicBoolean();
