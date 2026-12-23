@@ -1,0 +1,42 @@
+{
+  "description": "CCloud environments list: the first request gets 429 with Retry-After: 25, every later one answers after 45s",
+  "mappings": [
+    {
+      "scenarioName": "x",
+      "requiredScenarioState": "Started",
+      "newScenarioState": "stalled",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/ccloud/api/org/v2/environments"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Content-Type": "application/json",
+          "Retry-After": "25"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "429",
+              "detail": "Too many requests (fault injection)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenarioName": "x",
+      "requiredScenarioState": "stalled",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/ccloud/api/org/v2/environments"
+      },
+      "response": {
+        "proxyBaseUrl": "https://confluent.cloud",
+        "proxyUrlPrefixToRemove": "/ccloud",
+        "fixedDelayMilliseconds": 45000
+      }
+    }
+  ]
+}

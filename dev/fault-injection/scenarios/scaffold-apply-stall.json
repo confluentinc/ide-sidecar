@@ -1,0 +1,32 @@
+{
+  "description": "Project scaffolding, apply the Go template: answer after 70s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "scaffold-list-go-only.json"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates/go-client/apply"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/zip"
+        },
+        "bodyFileName": "scaffold-apply-stub.zip",
+        "fixedDelayMilliseconds": 70000
+      }
+    }
+  ]
+}

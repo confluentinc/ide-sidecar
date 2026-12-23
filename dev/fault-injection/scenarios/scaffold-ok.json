@@ -1,0 +1,31 @@
+{
+  "description": "Project scaffolding: the Go template list and a stub project, answered at once",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "scaffold-list-go-only.json"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates/go-client/apply"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/zip"
+        },
+        "bodyFileName": "scaffold-apply-stub.zip"
+      }
+    }
+  ]
+}

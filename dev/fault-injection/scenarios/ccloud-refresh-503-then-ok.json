@@ -1,0 +1,61 @@
+{
+  "description": "CCloud token refresh: the next 2 refreshes get 503, then passthrough",
+  "mappings": [
+    {
+      "scenarioName": "x",
+      "requiredScenarioState": "Started",
+      "newScenarioState": "one",
+      "request": {
+        "method": "POST",
+        "urlPath": "/ccloud-login/oauth/token",
+        "bodyPatterns": [
+          {
+            "contains": "grant_type=refresh_token"
+          }
+        ]
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "503",
+              "detail": "Service unavailable (fault injection)"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenarioName": "x",
+      "requiredScenarioState": "one",
+      "newScenarioState": "passthrough",
+      "request": {
+        "method": "POST",
+        "urlPath": "/ccloud-login/oauth/token",
+        "bodyPatterns": [
+          {
+            "contains": "grant_type=refresh_token"
+          }
+        ]
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "503",
+              "detail": "Service unavailable (fault injection)"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

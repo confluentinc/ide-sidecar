@@ -1,0 +1,34 @@
+{
+  "description": "CCloud token refresh: the next refresh gets 429 with Retry-After: 5, then passthrough",
+  "mappings": [
+    {
+      "scenarioName": "x",
+      "requiredScenarioState": "Started",
+      "newScenarioState": "passthrough",
+      "request": {
+        "method": "POST",
+        "urlPath": "/ccloud-login/oauth/token",
+        "bodyPatterns": [
+          {
+            "contains": "grant_type=refresh_token"
+          }
+        ]
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Content-Type": "application/json",
+          "Retry-After": "5"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "429",
+              "detail": "Too many requests (fault injection)"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

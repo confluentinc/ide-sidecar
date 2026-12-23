@@ -1,0 +1,37 @@
+{
+  "description": "Project scaffolding, apply the Go template: 503",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "scaffold-list-go-only.json"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates/go-client/apply"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "detail": "stubbed outage"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

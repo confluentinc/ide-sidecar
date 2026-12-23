@@ -1,0 +1,21 @@
+{
+  "description": "CCloud token refresh: answer after 30s",
+  "mappings": [
+    {
+      "request": {
+        "method": "POST",
+        "urlPath": "/ccloud-login/oauth/token",
+        "bodyPatterns": [
+          {
+            "contains": "grant_type=refresh_token"
+          }
+        ]
+      },
+      "response": {
+        "proxyBaseUrl": "https://login.confluent.io",
+        "proxyUrlPrefixToRemove": "/ccloud-login",
+        "fixedDelayMilliseconds": 30000
+      }
+    }
+  ]
+}

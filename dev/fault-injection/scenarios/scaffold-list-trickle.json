@@ -1,0 +1,22 @@
+{
+  "description": "Project scaffolding, list templates: send the answer in 10 pieces over 20s",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/scaffold/v1/template-collections/vscode/templates"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "bodyFileName": "scaffold-list-go-only.json",
+        "chunkedDribbleDelay": {
+          "numberOfChunks": 10,
+          "totalDuration": 20000
+        }
+      }
+    }
+  ]
+}

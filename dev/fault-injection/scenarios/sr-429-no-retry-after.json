@@ -1,0 +1,20 @@
+{
+  "description": "Schema Registry: 429 with no Retry-After, forever",
+  "mappings": [
+    {
+      "request": {
+        "urlPathPattern": "/(?!schemas/types$|ccloud|api/v2/summary\\.json$|scaffold/|artifact|fcpm/|metadata/security/|__admin).*"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "error_code": 42901,
+          "message": "Rate limit exceeded (fault injection)"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "description": "Schema Registry: answer after 25s",
+  "mappings": [
+    {
+      "request": {
+        "urlPathPattern": "/(?!schemas/types$|ccloud|api/v2/summary\\.json$|scaffold/|artifact|fcpm/|metadata/security/|__admin).*"
+      },
+      "response": {
+        "proxyBaseUrl": "SR_UPSTREAM",
+        "fixedDelayMilliseconds": 25000
+      }
+    }
+  ]
+}

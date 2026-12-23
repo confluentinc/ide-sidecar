@@ -1,0 +1,24 @@
+{
+  "description": "CCloud check_jwt: 503, forever",
+  "mappings": [
+    {
+      "request": {
+        "urlPath": "/ccloud/api/check_jwt"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "503",
+              "detail": "Service unavailable (fault injection)"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

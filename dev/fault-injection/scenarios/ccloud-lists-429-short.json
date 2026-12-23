@@ -1,0 +1,26 @@
+{
+  "description": "CCloud resource lists: 429 with Retry-After: 5, forever",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/ccloud/api/(org/v2/(organizations|environments)|cmk/v2/clusters|srcm/v3/clusters|fcpm/v2/compute-pools)(/.*)?"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Content-Type": "application/json",
+          "Retry-After": "5"
+        },
+        "jsonBody": {
+          "errors": [
+            {
+              "status": "429",
+              "detail": "Too many requests (fault injection)"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

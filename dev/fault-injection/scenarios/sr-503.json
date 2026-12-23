@@ -1,0 +1,21 @@
+{
+  "description": "Schema Registry: 503 with Retry-After: 5, forever",
+  "mappings": [
+    {
+      "request": {
+        "urlPathPattern": "/(?!schemas/types$|ccloud|api/v2/summary\\.json$|scaffold/|artifact|fcpm/|metadata/security/|__admin).*"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Retry-After": "5",
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "error_code": 50301,
+          "message": "Service unavailable (fault injection)"
+        }
+      }
+    }
+  ]
+}

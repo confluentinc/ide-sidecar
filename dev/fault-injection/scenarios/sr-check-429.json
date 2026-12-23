@@ -1,0 +1,22 @@
+{
+  "description": "Schema Registry status check (GET /schemas/types): 429 with Retry-After: 30, forever",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/schemas/types"
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "Retry-After": "30",
+          "Content-Type": "application/json"
+        },
+        "jsonBody": {
+          "error_code": 42901,
+          "message": "Rate limit exceeded (fault injection)"
+        }
+      }
+    }
+  ]
+}

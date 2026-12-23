@@ -1,0 +1,14 @@
+{
+  "description": "Statuspage summary: 503",
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "urlPath": "/api/v2/summary.json"
+      },
+      "response": {
+        "status": 503
+      }
+    }
+  ]
+}
