@@ -16,7 +16,8 @@ usage() {
   cat <<EOF
 usage: fault.sh <command> [args]
 
-  up [sr-url]        start WireMock on :${PORT} (HTTPS :${HTTPS_PORT}); passthrough only
+  up [sr-url]        start WireMock on :${PORT} (HTTPS :${HTTPS_PORT}), or turn every scenario off
+                     if it's already running; passthrough only
   down               stop and remove the WireMock container
   sr <url>           pass Schema Registry traffic through to <url> (found on 'up' if running)
   env                print the env vars that point the sidecar and extension at WireMock
@@ -28,9 +29,10 @@ usage: fault.sh <command> [args]
   log [filter]       show recent requests: time, method, URL, status, ms, scenario
   count [filter]     count recent requests by method and path, with first and last times
   clear              empty the request journal
-  trickle-headers [seconds]
+  trickle-headers [seconds] [all]
                      run a stand-in Schema Registry on :${TRICKLE_PORT:-26642} that sends each
-                     response's headers a byte at a time for [seconds] (default 60); Ctrl-C stops it
+                     response's headers a byte at a time for [seconds] (default 60); Ctrl-C stops it.
+                     The status check (/schemas/types) is answered at once unless 'all' is given
 EOF
 }
 
@@ -70,8 +72,9 @@ cmd_up() {
   need jq
   if ! running; then
     docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+    # loopback only: the admin API has no auth, and its request journal holds sign-in tokens
     docker run -d --name "${CONTAINER}" \
-      -p "${PORT}:8080" -p "${HTTPS_PORT}:8443" \
+      -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${HTTPS_PORT}:8443" \
       --add-host=host.docker.internal:host-gateway \
       -v "${HERE}/mappings:/home/wiremock/mappings:ro" \
       -v "${HERE}/files:/home/wiremock/__files:ro" \
@@ -84,6 +87,7 @@ cmd_up() {
     done
     running || die "WireMock didn't start; see 'docker logs ${CONTAINER}'"
   fi
+  reset_faults
   echo "WireMock is up on ${BASE} (HTTPS https://localhost:${HTTPS_PORT}), passthrough only"
   local sr=${1:-${SR_UPSTREAM:-}}
   if [[ -z "${sr}" ]]; then
@@ -259,7 +263,7 @@ main() {
     log) need jq && cmd_log "$@" ;;
     count) need jq && cmd_count "$@" ;;
     clear) cmd_clear ;;
-    trickle-headers) need java && exec java "${HERE}/TrickleHeaders.java" "${TRICKLE_PORT:-26642}" "${1:-60}" ;;
+    trickle-headers) need java && exec java "${HERE}/TrickleHeaders.java" "${TRICKLE_PORT:-26642}" "${1:-60}" "${2:-}" ;;
     help | -h | --help) usage ;;
     *) need jq && cmd_apply "${cmd}" "$@" ;;
   esac

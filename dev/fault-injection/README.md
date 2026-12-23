@@ -75,7 +75,7 @@ Run `./fault.sh help` for the full list.
 
 | Command                 | What it does                                                                         |
 | ----------------------- | ------------------------------------------------------------------------------------ |
-| `./fault.sh up`         | Starts WireMock on `localhost:26640` (HTTPS on `26641`), passthrough only.            |
+| `./fault.sh up`         | Starts WireMock on `localhost:26640` (HTTPS on `26641`), passthrough only. If it's already running, turns every scenario off. |
 | `./fault.sh sr <url>`   | Passes Schema Registry traffic to `<url>`. `up` finds the extension's local one.      |
 | `./fault.sh env`        | Prints the env vars that point the sidecar and the extension at WireMock.             |
 | `./fault.sh list`       | Lists the scenarios.                                                                  |
@@ -171,7 +171,7 @@ Notes:
 | `sr-decode-429` | 429 with `Retry-After: 5` on schema lookups by subject (what decoding a record sends); the plain schema fetch passes | #555 | **Message viewer:** the record shows a schema error within about 10s of decoding starting, and later records with that schema ID come from the cache (no new lookups for 30s). |
 | `sr-drop` | Resets the connection | #554 | **Schemas:** a 500 after up to 4 attempts. **Message viewer:** an error on every record, at most 4 attempts per schema ID, then none for 30s. |
 | `sr-check-429` | 429 with `Retry-After: 30` on the status check only | #555 | Within 15s, the connection's Schema Registry shows failed with the "asked to retry after 30s" message. It recovers on the next check after `reset`. |
-| `trickle-headers` (not a WireMock scenario) | Every response's headers arrive a byte every 500ms for 60s; run `./fault.sh trickle-headers` and point the Direct connection's Schema Registry URL at `http://localhost:26642` | #555 | **Schemas:** a 504 "Schema Registry didn't respond within 20s" at about 20s, not 60s. **Status check:** the connection's Schema Registry shows failed at its own deadline, not after 60s. The server's output shows each request it was still trickling when the sidecar gave up. |
+| `trickle-headers` (not a WireMock scenario) | Response headers arrive a byte every 500ms for 60s; run `./fault.sh trickle-headers` and point the Direct connection's Schema Registry URL at `http://localhost:26642`. The status check is answered at once, so the registry connects; `./fault.sh trickle-headers 60 all` trickles it too | #555 | **Schemas:** a 504 "Schema Registry didn't respond within 20s" at about 20s, not 60s. **Status check** (with `all`): the connection's Schema Registry shows failed at its own 15s deadline, not after 60s. The server's output shows each request it was still trickling when the sidecar gave up. |
 
 ### Confluent Cloud
 
