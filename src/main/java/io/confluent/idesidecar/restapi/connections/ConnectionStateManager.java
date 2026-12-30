@@ -8,6 +8,7 @@ import io.confluent.idesidecar.restapi.events.Events.LifecycleQualifier;
 import io.confluent.idesidecar.restapi.events.Lifecycle;
 import io.confluent.idesidecar.restapi.events.ServiceKind;
 import io.confluent.idesidecar.restapi.exceptions.CCloudAuthenticationFailedException;
+import io.confluent.idesidecar.restapi.exceptions.CCloudTokenRefreshTimeoutException;
 import io.confluent.idesidecar.restapi.exceptions.ConnectionNotFoundException;
 import io.confluent.idesidecar.restapi.exceptions.CreateConnectionException;
 import io.confluent.idesidecar.restapi.exceptions.Failure.Error;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.TimeoutException;
 
 /**
  * The {@link ConnectionStateManager} allows to manage a set of {@link ConnectionState}s. It
@@ -271,6 +273,9 @@ public class ConnectionStateManager {
         .completionStage(
             authContext.refreshIgnoreFailures(organizationId).toCompletionStage()
         )
+        // CCloud was slow, which says nothing about whether the organization ID is valid
+        .onFailure(TimeoutException.class)
+        .transform(CCloudTokenRefreshTimeoutException::new)
         .onFailure(CCloudAuthenticationFailedException.class)
         .recoverWithUni(
             error -> {
