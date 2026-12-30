@@ -13,6 +13,8 @@ import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 @QuarkusTest
@@ -87,6 +89,46 @@ public class UriUtilTest {
     assertEquals(null, UriUtil.redactUrls(null));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "A type at path '#/properties/address' is different",
+      "A type at path '#/properties/zip code' is different",
+      "A type at path '#/properties/@timestamp' is different",
+      "A type at path '#/' is different",
+      // Protobuf
+      "missing a required field at path: '#/Person/1' in the new schema",
+      "The package at '#/' in the new schema does not match",
+      // Schema Registry 7.3 and older
+      "[Difference{jsonPath='#/properties/age', type=TYPE_CHANGED}]",
+      "[Difference{fullPath='#/Person/1', type=FIELD_KIND_CHANGED}]"
+  })
+  void redactUrlsShouldKeepTheSchemaPathInAConflict(String text) {
+    assertRedacted(text, text);
+  }
+
+  @Test
+  void redactUrlsShouldNotTakeAUrlForASchemaPath() {
+    // an apostrophe is valid in a path, so one before the ? or # doesn't open a quote
+    assertRedacted("GET https://h/o'?token=secret", "GET https://h/o'?<redacted>");
+    assertRedacted("GET 'https://h/o'#/secret' failed", "GET 'https://h/o'#<redacted> failed");
+    // only where Schema Registry puts a path
+    assertRedacted("redirect to '#/secret' failed", "redirect to '#<redacted> failed");
+    assertRedacted("at path '#secret' in", "at path '#<redacted> in");
+    assertRedacted("at path '?/secret' in", "at path '?<redacted> in");
+    // none of these belong in a path
+    assertRedacted("at path '#/token=secret' in", "at path '#<redacted> in");
+    assertRedacted("at path '#/cb&secret' in", "at path '#<redacted> in");
+    assertRedacted("at path '#/cb?secret' in", "at path '#<redacted> in");
+    assertRedacted("at path '#/cb#secret' in", "at path '#<redacted> in");
+    assertRedacted("at path '#/secret\" in 'x'", "at path '#<redacted>\" in 'x'");
+    assertRedacted("at path '#/secret<b' in", "at path '#<redacted><b' in");
+    assertRedacted("at path '#/secret>b' in", "at path '#<redacted>>b' in");
+    // a path that isn't closed on its line
+    assertRedacted("at path '#/secret", "at path '#<redacted>");
+    assertRedacted("at path '#/secret\nin 'x'", "at path '#<redacted>\nin 'x'");
+    assertRedacted("at path '#/secret\rin 'x'", "at path '#<redacted>\rin 'x'");
+  }
+
   @Test
   void redactUrlsShouldTakeLinearTimeOnALongRunOfSlashes() {
     // the log filter redacts every line on the logging thread, so a hostile line mustn't stall it
@@ -94,12 +136,14 @@ public class UriUtilTest {
     var repeatedHosts = "//a".repeat(30_000);
     var repeatedParseErrors = "at index 1: //a ".repeat(10_000);
     var parseErrorLines = "at index 0: a\n".repeat(30_000);
+    var unclosedPaths = "at path '#/".repeat(30_000);
 
     assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
       assertEquals(slashes, UriUtil.redactUrls(slashes));
       assertEquals(repeatedHosts, UriUtil.redactUrls(repeatedHosts));
       assertEquals(repeatedParseErrors, UriUtil.redactUrls(repeatedParseErrors));
       assertEquals(parseErrorLines, UriUtil.redactUrls(parseErrorLines));
+      UriUtil.redactUrls(unclosedPaths);
     });
   }
 

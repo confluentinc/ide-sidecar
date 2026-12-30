@@ -39,12 +39,21 @@ public class UriUtil {
       Pattern.compile("(" + PARSE_ERROR + "\\S*?)([?#]).*");
 
   /**
+   * The path in a Schema Registry conflict, such as {@code at path '#/properties/address'} or, from
+   * 7.3 and older, {@code jsonPath='#/properties/address'}. It looks like a URL fragment, but says
+   * which part of the schema to fix.
+   */
+  private static final String SCHEMA_PATH =
+      "(?<=(?:\\bat (?:path:? )?|\\b(?:json|full)Path=)')#/[^'\"<>#=&?\\r\\n]*'";
+
+  /**
    * A {@code ?} or {@code #} after other text, or one that starts a {@code key=value} (the key
    * maybe percent- or form-encoded), to the next whitespace, double quote or angle bracket. An
-   * apostrophe is valid in a URL, so it doesn't end one.
+   * apostrophe is valid in a URL, so it doesn't end one. Skips a {@link #SCHEMA_PATH}.
    */
-  private static final Pattern QUERY_OR_FRAGMENT =
-      Pattern.compile("(?:(?<=[^\\s\"<>])|(?=[?#][\\w.%+-]+=))([?#])[^\\s\"<>]+");
+  private static final Pattern QUERY_OR_FRAGMENT = Pattern.compile(
+      "(?!" + SCHEMA_PATH + ")"
+          + "(?:(?<=[^\\s\"<>])|(?=[?#][\\w.%+-]+=))([?#])[^\\s\"<>]+");
 
   /**
    * {@code text} with the user info, query string and fragment of each URL in it left out, for an

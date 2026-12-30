@@ -133,6 +133,20 @@ class ClusterProxyRequestProcessorTest {
   }
 
   @Test
+  void shouldKeepTheSchemaPathInAConflictItPassesOn() throws Exception {
+    failWith(new RestClientException(
+        "The new schema is missing a property at path '#/properties/address' in the old schema",
+        409, 409
+    ));
+
+    var context = processor.process(directSchemaRegistryContext()).result();
+
+    assertEquals(409, context.getProxyResponseStatusCode());
+    var body = context.getProxyResponseBody().toString();
+    assertTrue(body.contains("at path '#/properties/address' in the old schema"), body);
+  }
+
+  @Test
   void shouldNotAddRetryAfterToOtherSchemaRegistryErrors() throws Exception {
     failWith(new RestClientException("Subject not found", 404, 40401));
 
