@@ -3,6 +3,9 @@
   ide-sidecar:
     connections:
       ccloud:
+        # check on every status refresh, so tests see a changed check_jwt stub at once
+        check-jwt:
+          healthy-interval-seconds: 0
         control-plane-base-url: http://localhost:${quarkus.wiremock.devservices.port}
         id-token:
           exchange-uri:
@@ -105,6 +108,11 @@ ide-sidecar:
       base-path: confluent.cloud
       check-token-expiration:
         interval-seconds: 5
+      # while a connection is healthy, send check_jwt at most this often, plus up to the jitter
+      # factor on top; an unhealthy connection is checked on every status refresh
+      check-jwt:
+        healthy-interval-seconds: 60
+        jitter-factor: 0.2
       control-plane-base-url: https://api.${ide-sidecar.connections.ccloud.base-path}
       control-plane-token:
         exchange-uri: https://${ide-sidecar.connections.ccloud.base-path}/api/sessions
@@ -338,7 +346,7 @@ quarkus:
   jackson:
     fail-on-unknown-properties: true
   native:
-    additional-build-args: --report-unsupported-elements-at-runtime,--initialize-at-run-time=io.confluent.idesidecar.restapi.auth.CCloudOAuthConfig\,io.confluent.idesidecar.restapi.auth.CCloudOAuthContext\,io.confluent.idesidecar.restapi.auth.CCloudOAuthContext$NonCdiVertx\,io.confluent.idesidecar.restapi.util.WebClientFactory\,org.apache.kafka.common.security.authenticator.SaslClientAuthenticator\,org.apache.avro.file.DataFileWriter\,io.confluent.kafka.schemaregistry.avro.AvroSchemaUtils\,com.github.luben.zstd\,org.xerial.snappy\,io.confluent.idesidecar.restapi.application.SnappyNativeLoader\,io.confluent.idesidecar.restapi.models.graph.RealCCloudFetcher\,io.confluent.idesidecar.websocket.proxy.ProxyContext\,io.confluent.idesidecar.restapi.proxy.FlinkDataPlaneProxyProcessor\,com.google.protobuf.UnsafeUtil\,com.google.protobuf.Utf8
+    additional-build-args: --report-unsupported-elements-at-runtime,--initialize-at-run-time=io.confluent.idesidecar.restapi.auth.CCloudOAuthConfig\,io.confluent.idesidecar.restapi.auth.CCloudOAuthContext\,io.confluent.idesidecar.restapi.auth.CCloudOAuthContext$NonCdiVertx\,io.confluent.idesidecar.restapi.connections.CCloudConnectionState\,io.confluent.idesidecar.restapi.util.WebClientFactory\,org.apache.kafka.common.security.authenticator.SaslClientAuthenticator\,org.apache.avro.file.DataFileWriter\,io.confluent.kafka.schemaregistry.avro.AvroSchemaUtils\,com.github.luben.zstd\,org.xerial.snappy\,io.confluent.idesidecar.restapi.application.SnappyNativeLoader\,io.confluent.idesidecar.restapi.models.graph.RealCCloudFetcher\,io.confluent.idesidecar.websocket.proxy.ProxyContext\,io.confluent.idesidecar.restapi.proxy.FlinkDataPlaneProxyProcessor\,com.google.protobuf.UnsafeUtil\,com.google.protobuf.Utf8
     march: compatibility
     resources:
       includes: libs/**/*,templates/callback.html,templates/callback_failure.html,templates/default.html,templates/reset_password.html

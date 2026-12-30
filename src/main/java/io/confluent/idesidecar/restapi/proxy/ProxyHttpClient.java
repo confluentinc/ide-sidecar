@@ -1,5 +1,6 @@
 package io.confluent.idesidecar.restapi.proxy;
 
+import io.confluent.idesidecar.restapi.connections.CCloudConnectionState;
 import io.confluent.idesidecar.restapi.exceptions.Failure;
 import io.confluent.idesidecar.restapi.exceptions.ProcessorFailedException;
 import io.confluent.idesidecar.restapi.util.ExceptionUtil;
@@ -52,6 +53,11 @@ public class ProxyHttpClient<T extends ProxyContext> {
             proxyResponse -> {
               context.setProxyResponseHeaders(proxyResponse.headers());
               context.setProxyResponseStatusCode(proxyResponse.statusCode());
+              if (proxyResponse.statusCode() == 401
+                  && context.getConnectionState() instanceof CCloudConnectionState ccloud) {
+                // the session may have been revoked, so its next status refresh checks again
+                ccloud.forgetHealthyCheck();
+              }
               context.setProxyResponseBody(proxyResponse.body());
               return Future.succeededFuture(context);
             },
