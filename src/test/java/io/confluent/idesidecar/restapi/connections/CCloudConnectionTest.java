@@ -15,6 +15,7 @@ import io.confluent.idesidecar.restapi.connections.ConnectionState.StateChangedL
 import io.confluent.idesidecar.restapi.auth.AuthErrors;
 import io.confluent.idesidecar.restapi.auth.SessionCheckSupersededException;
 import io.confluent.idesidecar.restapi.exceptions.TooManyRequestsException;
+import io.confluent.idesidecar.restapi.exceptions.TransientServerErrorException;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec;
 import io.confluent.idesidecar.restapi.models.ConnectionSpec.ConnectionType;
 import io.confluent.idesidecar.restapi.models.ConnectionStatus;
@@ -27,6 +28,7 @@ import io.vertx.core.Future;
 import io.vertx.core.impl.NoStackTraceTimeoutException;
 import io.vertx.junit5.VertxTestContext;
 import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletionException;
@@ -417,6 +419,22 @@ public class CCloudConnectionTest {
   }
 
   @Test
+  void refreshStatusShouldKeepLastStatusIfCCloudAnswersTheCheckWithAServerError() throws Throwable {
+    var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
+    var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
+    refreshStatus(connectionState);
+    when(authContext.checkAuthenticationStatus()).thenReturn(Future.failedFuture(
+        new TransientServerErrorException(
+            "https://confluent.cloud/api/check_jwt", 503, -1, new RuntimeException("503")
+        )
+    ));
+
+    var afterServerError = refreshStatus(connectionState);
+
+    assertEquals(ConnectedState.SUCCESS, afterServerError.ccloud().state());
+  }
+
+  @Test
   void refreshStatusShouldKeepLastStatusIfAuthStatusCheckIsRateLimited() throws Throwable {
     var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
     var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
@@ -460,16 +478,21 @@ public class CCloudConnectionTest {
   }
 
   @Test
-  void refreshStatusShouldReturnExpiredIfAuthStatusCheckConnectionIsRefused() throws Throwable {
+  void refreshStatusShouldKeepLastStatusIfAuthStatusCheckCannotReachConfluentCloud()
+      throws Throwable {
+    // offline says nothing about the session, and signing in again couldn't work anyway
     var connectionState = spyCCloudConnectionState(true, true, true, true, false, false);
     var authContext = ((CCloudConnectionState) connectionState).getOauthContext();
     refreshStatus(connectionState);
     when(authContext.checkAuthenticationStatus())
-        .thenReturn(Future.failedFuture(new ConnectException("Connection refused")));
+        .thenReturn(Future.failedFuture(new ConnectException("Connection refused")))
+        .thenReturn(Future.failedFuture(new UnknownHostException("confluent.cloud")));
 
-    var status = refreshStatus(connectionState);
+    var afterRefused = refreshStatus(connectionState);
+    var afterDnsFailure = refreshStatus(connectionState);
 
-    assertEquals(ConnectedState.EXPIRED, status.ccloud().state());
+    assertEquals(ConnectedState.SUCCESS, afterRefused.ccloud().state());
+    assertEquals(ConnectedState.SUCCESS, afterDnsFailure.ccloud().state());
   }
 
   @Test
