@@ -28,16 +28,20 @@ public class NativeProduceRecord extends GenericProduceRecord {
       boolean dryRun,
       ProduceRequest produceRequest
   ) {
-    var produceContext = ProduceContext.fromRequest(connectionId, clusterId, topicName,
-        produceRequest);
-    return ensureTopicPartitionExists(produceContext)
-        .chain(() -> super.produce(produceContext, dryRun));
+    var produceContext = newContext(connectionId, clusterId, topicName, produceRequest);
+    return answeringTimeouts(
+        produceContext,
+        withinDeadline(
+            produceContext, "checking the topic", ensureTopicPartitionExists(produceContext)
+        ).chain(() -> super.produce(produceContext, dryRun))
+    );
   }
 
   @Override
   protected Uni<ProduceContext> sendSerializedRecord(ProduceContext c) {
-    return ensureTopicPartitionExists(c)
-        .chain(this::fetchProducerClient)
+    return withinDeadline(c, "checking the topic", ensureTopicPartitionExists(c))
+        .chain(ctx -> withinDeadline(ctx, "getting the producer", fetchProducerClient(ctx)))
+        .chain(ctx -> beforeDeadline(ctx, "sending the record"))
         // ctx is just c but with the Producer instance set
         .chain(ctx ->
             MutinyUtil.uniStage(sendSerializedRecord(

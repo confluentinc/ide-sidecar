@@ -2,6 +2,7 @@ package io.confluent.idesidecar.restapi.clients;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
 import io.confluent.idesidecar.restapi.connections.ConnectionState;
 import io.confluent.idesidecar.restapi.events.Lifecycle;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -67,7 +68,24 @@ public class SchemaErrors {
   private Cache<SchemaId, Error> getSubCache(ConnectionId key) {
     return cacheOfCaches.computeIfAbsent(
         key,
-        k -> Caffeine.newBuilder().expireAfterAccess(SCHEMA_FETCH_ERROR_TTL).build());
+        k -> Caffeine.newBuilder()
+            .expireAfterWrite(SCHEMA_FETCH_ERROR_TTL)
+            .ticker(ticker())
+            .build());
+  }
+
+  /**
+   * How long a schema fetch error stays cached before the schema is fetched again.
+   */
+  public Duration errorTtl() {
+    return SCHEMA_FETCH_ERROR_TTL;
+  }
+
+  /**
+   * The time source for the caches, read through a method so tests can control it.
+   */
+  Ticker ticker() {
+    return Ticker.systemTicker();
   }
 
   /**
